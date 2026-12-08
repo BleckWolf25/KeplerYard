@@ -1,16 +1,23 @@
-//! Lucide controls and rendered part previews, rasterized into Bevy images before use.
+//! Lucide controls and editor-mesh previews for the parts catalog.
 
-use crate::state::{LivePartCatalog, PartVisualStyle};
+use crate::procedural_mesh::build_part_mesh;
+use crate::shaders::PartMaterial;
+use crate::state::{GameMode, LivePartCatalog};
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::RenderTarget;
+use bevy::camera::ScalingMode;
+use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use kepler_core::{PartCategory, PartKind, PartShape, PartSpec};
+use kepler_core::PartCategory;
 use lucide_static_svg::Icon;
-use resvg::tiny_skia::{Pixmap, Transform};
+use resvg::tiny_skia::{Pixmap, Transform as SvgTransform};
 use resvg::usvg::{Options, Resolvers, Tree};
 use std::collections::HashMap;
 
 const PART_PREVIEW_PX: u32 = 112;
+const PART_PREVIEW_WORLD_SPAN: f32 = 4.0;
+const PART_PREVIEW_MODEL_SPAN: f32 = 3.2;
 const UI_ICON_PX: u32 = 32;
 const MENU_ART_WIDTH: u32 = 512;
 const MENU_ART_HEIGHT: u32 = 384;
@@ -170,6 +177,15 @@ pub struct PartIconRegistry {
     last_catalog_len: usize,
 }
 
+#[derive(Component)]
+struct PartPreviewRenderEntity;
+
+#[derive(Component)]
+struct PartPreviewModelAssets {
+    mesh: Handle<Mesh>,
+    material: Handle<PartMaterial>,
+}
+
 pub struct PartIconsPlugin;
 
 impl FromWorld for PartIconRegistry {
@@ -201,12 +217,37 @@ fn populate_ui_icons(images: &mut Assets<Image>, registry: &mut PartIconRegistry
 }
 
 fn refresh_part_icons_on_catalog_change(
+    mut commands: Commands<'_, '_>,
     catalog: Res<'_, LivePartCatalog>,
     mut images: ResMut<'_, Assets<Image>>,
     mut registry: ResMut<'_, PartIconRegistry>,
+    mut meshes: ResMut<'_, Assets<Mesh>>,
+    mut materials: ResMut<'_, Assets<PartMaterial>>,
+    state: Res<'_, State<GameMode>>,
+    render_entities: Query<
+        '_,
+        '_,
+        (Entity, Option<&PartPreviewModelAssets>),
+        With<PartPreviewRenderEntity>,
+    >,
 ) {
     if catalog.is_changed() || registry.last_catalog_len != catalog.sim_catalog.len() {
         rebuild_part_previews(&catalog, &mut images, &mut registry);
+        if *state.get() == GameMode::Editor {
+            despawn_part_preview_scene(
+                &mut commands,
+                &render_entities,
+                &mut meshes,
+                &mut materials,
+            );
+            spawn_part_preview_scene(
+                &mut commands,
+                &catalog,
+                &registry,
+                &mut meshes,
+                &mut materials,
+            );
+        }
     }
 }
 
@@ -215,229 +256,156 @@ fn rebuild_part_previews(
     images: &mut Assets<Image>,
     registry: &mut PartIconRegistry,
 ) {
+    registry.part_previews.retain(|part_id, handle| {
+        let remains_in_catalog = catalog.sim_catalog.iter().any(|spec| spec.id == *part_id);
+        if !remains_in_catalog {
+            images.remove(handle.id());
+        }
+        remains_in_catalog
+    });
+
     registry.last_catalog_len = catalog.sim_catalog.len();
     for spec in catalog.sim_catalog.iter() {
-        let style = catalog.visuals.get(&spec.id).copied().unwrap_or_default();
-        match rasterize_part_preview(spec, style) {
-            Ok(image) => {
-                registry
-                    .part_previews
-                    .insert(spec.id.clone(), images.add(image));
-            }
-            Err(err) => error!("Could not render part preview for {}: {err}", spec.id),
-        }
+        registry
+            .part_previews
+            .entry(spec.id.clone())
+            .or_insert_with(|| {
+                images.add(Image::new_target_texture(
+                    PART_PREVIEW_PX,
+                    PART_PREVIEW_PX,
+                    TextureFormat::Rgba8UnormSrgb,
+                    None,
+                ))
+            });
     }
 }
 
-fn rasterize_part_preview(spec: &PartSpec, style: PartVisualStyle) -> Result<Image, String> {
-    let accent = svg_color([
-        style.accent_color[0],
-        style.accent_color[1],
-        style.accent_color[2],
-    ]);
-    let base = svg_color([
-        style.base_color[0],
-        style.base_color[1],
-        style.base_color[2],
-    ]);
-    rasterize_svg_image(&part_preview_svg(spec, &base, &accent), PART_PREVIEW_PX)
+fn setup_part_preview_scene(
+    mut commands: Commands<'_, '_>,
+    catalog: Res<'_, LivePartCatalog>,
+    registry: Res<'_, PartIconRegistry>,
+    mut meshes: ResMut<'_, Assets<Mesh>>,
+    mut materials: ResMut<'_, Assets<PartMaterial>>,
+) {
+    spawn_part_preview_scene(
+        &mut commands,
+        &catalog,
+        &registry,
+        &mut meshes,
+        &mut materials,
+    );
 }
 
-fn part_preview_svg(spec: &PartSpec, base: &str, accent: &str) -> String {
-    let size = spec.shape.bounding_size();
-    let scale = 72.0 / size.x.max(size.y).max(0.1);
-    let negative_scale = -scale;
-    let shape = match spec.shape.clone() {
-        PartShape::RoundedRect {
-            width,
-            height,
-            corner_radius,
-        } => format!(
-            r##"<rect x="{:.4}" y="{:.4}" width="{width:.4}" height="{height:.4}" rx="{corner_radius:.4}" fill="url(#body)"/>"##,
-            -width * 0.5,
-            -height * 0.5
-        ),
-        PartShape::Cone {
-            bottom_width,
-            top_width,
-            height,
-        } => format!(
-            r##"<path d="M {:.4} {:.4} L {:.4} {:.4} L {:.4} {:.4} L {:.4} {:.4} Z" fill="url(#body)"/>"##,
-            -bottom_width * 0.5,
-            -height * 0.5,
-            -top_width * 0.5,
-            height * 0.5,
-            top_width * 0.5,
-            height * 0.5,
-            bottom_width * 0.5,
-            -height * 0.5,
-        ),
-        PartShape::Nozzle {
-            mount_width,
-            throat_width,
-            bell_width,
-            height,
-        } => format!(
-            r##"<path d="M {:.4} {:.4} L {:.4} {:.4} L {:.4} {:.4} L {:.4} {:.4} L {:.4} {:.4} L {:.4} {:.4} L {:.4} {:.4} Z" fill="url(#body)"/>"##,
-            -mount_width * 0.5,
-            height * 0.5,
-            mount_width * 0.5,
-            height * 0.5,
-            throat_width * 0.5,
-            height * 0.12,
-            bell_width * 0.5,
-            -height * 0.5,
-            -bell_width * 0.5,
-            -height * 0.5,
-            -throat_width * 0.5,
-            height * 0.12,
-            -mount_width * 0.5,
-            height * 0.5,
-        ),
-        PartShape::Fin {
-            root_chord,
-            tip_chord,
-            span,
-            sweep,
-        } => format!(
-            r##"<path d="M {:.4} {:.4} L {:.4} {:.4} L {:.4} {:.4} L {:.4} {:.4} Z" fill="url(#body)"/>"##,
-            -root_chord * 0.5,
-            -span * 0.5,
-            root_chord * 0.5,
-            -span * 0.5,
-            sweep + tip_chord * 0.5,
-            span * 0.5,
-            sweep - tip_chord * 0.5,
-            span * 0.5,
-        ),
-        PartShape::Dome { width, height } => format!(
-            r##"<path d="M {:.4} {:.4} L {:.4} {:.4} C {:.4} {:.4} {:.4} {:.4} {:.4} {:.4} Z" fill="url(#body)"/>"##,
-            -width * 0.5,
-            -height * 0.5,
-            width * 0.5,
-            -height * 0.5,
-            width * 0.44,
-            height * 0.1,
-            width * 0.2,
-            height * 0.5,
-            0.0,
-            height * 0.5,
-        ),
-        PartShape::LandingStrut {
-            width,
-            height,
-            foot_span,
-        } => format!(
-            r##"<path d="M {:.4} {:.4} L {:.4} {:.4} L {:.4} {:.4} L {:.4} {:.4} L {:.4} {:.4} L {:.4} {:.4} L {:.4} {:.4} L {:.4} {:.4} Z" fill="url(#body)"/>"##,
-            -width * 0.5,
-            -height * 0.5,
-            -width * 0.5,
-            height * 0.5,
-            width * 0.5,
-            height * 0.5,
-            width * 0.5,
-            -height * 0.5,
-            foot_span * 0.5,
-            -height * 0.5,
-            foot_span * 0.5,
-            -height * 0.5 - height * 0.12,
-            -foot_span * 0.5,
-            -height * 0.5 - height * 0.12,
-            -foot_span * 0.5,
-            -height * 0.5,
-        ),
-        PartShape::Booster {
-            width,
-            height,
-            nozzle_width,
-        } => format!(
-            r##"<rect x="{:.4}" y="{:.4}" width="{width:.4}" height="{height:.4}" rx="{:.4}" fill="url(#body)"/><path d="M {:.4} {:.4} L {:.4} {:.4} L {:.4} {:.4} L {:.4} {:.4} Z" fill="#222a34"/>"##,
-            -width * 0.5,
-            -height * 0.5,
-            width * 0.12,
-            -nozzle_width * 0.5,
-            -height * 0.5,
-            -nozzle_width * 0.34,
-            -height * 0.5 - height * 0.12,
-            nozzle_width * 0.34,
-            -height * 0.5 - height * 0.12,
-            nozzle_width * 0.5,
-            -height * 0.5,
-        ),
-    };
-    let detail = match spec.kind {
-        PartKind::CommandPod(pod) => {
-            let window = if pod.crewed { 0.17 } else { 0.11 };
-            format!(
-                r##"<circle cx="0" cy="0.08" r="{window:.3}" fill="#101a25" stroke="#d8e6ed" stroke-width="0.045"/><path d="M -0.22 -0.22 H 0.22" stroke="{accent}" stroke-width="0.06"/>"##
-            )
-        }
-        PartKind::Tank(_) => {
-            let height = size.y;
-            format!(
-                r##"<path d="M -0.5 {:.4} H 0.5 M -0.5 0 H 0.5 M -0.5 {:.4} H 0.5" stroke="#edf2f5" stroke-width="0.045" opacity="0.76"/><path d="M -0.5 {:.4} H 0.5 M -0.5 {:.4} H 0.5" stroke="{accent}" stroke-width="0.075"/><path d="M 0.22 {:.4} V {:.4}" stroke="#ffffff" stroke-width="0.055" opacity="0.42"/>"##,
-                height * 0.30,
-                -height * 0.30,
-                height * 0.43,
-                -height * 0.43,
-                height * 0.22,
-                -height * 0.22
-            )
-        }
-        PartKind::Engine(_) | PartKind::SolidBooster(_) => {
-            format!(
-                r##"<path d="M -0.24 0.26 H 0.24 M -0.18 0.18 H 0.18 M -0.18 -0.28 Q 0 -0.12 0.18 -0.28" stroke="{accent}" stroke-width="0.07"/><path d="M -0.13 -0.12 Q 0 -0.02 0.13 -0.12" fill="none" stroke="#f4b154" stroke-width="0.05"/>"##
-            )
-        }
-        PartKind::Decoupler(_) => {
-            format!(
-                r##"<path d="M -0.5 0.15 H 0.5 M -0.5 -0.15 H 0.5" stroke="{accent}" stroke-width="0.09"/><circle cx="-0.28" cy="0" r="0.045" fill="#e7edf1"/><circle cx="0.28" cy="0" r="0.045" fill="#e7edf1"/>"##
-            )
-        }
-        PartKind::Fin(_) => {
-            format!(
-                r##"<path d="M -0.32 -0.30 L 0.28 0.30" stroke="#e9f0f3" stroke-width="0.05" opacity="0.8"/><path d="M -0.42 -0.20 L -0.18 -0.20" stroke="{accent}" stroke-width="0.07"/>"##
-            )
-        }
-        PartKind::Rcs(_) => {
-            format!(
-                r##"<circle cx="-0.22" cy="0.12" r="0.09" fill="#18212b" stroke="{accent}" stroke-width="0.055"/><circle cx="0.22" cy="-0.12" r="0.09" fill="#18212b" stroke="{accent}" stroke-width="0.055"/>"##
-            )
-        }
-        PartKind::Parachute(_) => {
-            format!(
-                r##"<path d="M -0.28 0.22 L 0 0.39 L 0.28 0.22 M -0.28 0 L 0 0.17 L 0.28 0" fill="none" stroke="{accent}" stroke-width="0.075"/><path d="M 0 0.18 V -0.25" stroke="#d9e2e8" stroke-width="0.05"/>"##
-            )
-        }
-        PartKind::HeatShield(_) => {
-            format!(
-                r##"<path d="M -0.36 0.12 Q 0 0.34 0.36 0.12 M -0.4 -0.04 Q 0 0.18 0.4 -0.04 M -0.34 -0.20 Q 0 0.02 0.34 -0.20" fill="none" stroke="{accent}" stroke-width="0.06"/>"##
-            )
-        }
-        PartKind::LandingLeg(_) => {
-            format!(
-                r##"<path d="M -0.36 -0.27 H 0.36 M -0.3 0.22 L 0 0.04 L 0.3 0.22" fill="none" stroke="{accent}" stroke-width="0.07"/>"##
-            )
-        }
-        PartKind::NoseCone(_) => {
-            format!(
-                r##"<path d="M -0.28 -0.2 Q 0 0.12 0.28 -0.2" fill="none" stroke="{accent}" stroke-width="0.06"/><path d="M 0 0.12 V 0.3" stroke="#f2f5f7" stroke-width="0.045"/>"##
-            )
-        }
-    };
+fn cleanup_part_preview_scene(
+    mut commands: Commands<'_, '_>,
+    render_entities: Query<
+        '_,
+        '_,
+        (Entity, Option<&PartPreviewModelAssets>),
+        With<PartPreviewRenderEntity>,
+    >,
+    mut meshes: ResMut<'_, Assets<Mesh>>,
+    mut materials: ResMut<'_, Assets<PartMaterial>>,
+) {
+    despawn_part_preview_scene(&mut commands, &render_entities, &mut meshes, &mut materials);
+}
 
-    format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 112 112">
-<defs><linearGradient id="body" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="{base}"/><stop offset="0.55" stop-color="#f3f5f6"/><stop offset="1" stop-color="{base}"/></linearGradient></defs>
-<ellipse cx="56" cy="98" rx="23" ry="3" fill="#070d14" opacity="0.55"/>
-<g transform="translate(56 56) scale({scale:.4} {negative_scale:.4})" stroke="#303b46" stroke-width="0.055" stroke-linejoin="round" stroke-linecap="round">
-{shape}
-{detail}
-<path d="M -0.42 0.34 V -0.34" stroke="#ffffff" stroke-width="0.04" opacity="0.44"/>
-</g>
-<path d="M 9 101 H 103" stroke="{accent}" stroke-width="1.25" opacity="0.72"/>
-</svg>"##
-    )
+fn despawn_part_preview_scene(
+    commands: &mut Commands<'_, '_>,
+    render_entities: &Query<
+        '_,
+        '_,
+        (Entity, Option<&PartPreviewModelAssets>),
+        With<PartPreviewRenderEntity>,
+    >,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<PartMaterial>,
+) {
+    for (entity, assets) in render_entities.iter() {
+        if let Some(assets) = assets {
+            meshes.remove(assets.mesh.id());
+            materials.remove(assets.material.id());
+        }
+        commands.entity(entity).despawn();
+    }
+}
+
+fn spawn_part_preview_scene(
+    commands: &mut Commands<'_, '_>,
+    catalog: &LivePartCatalog,
+    registry: &PartIconRegistry,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<PartMaterial>,
+) {
+    for (layer_index, spec) in catalog.sim_catalog.iter().enumerate() {
+        let Some(target) = registry.part_previews.get(&spec.id) else {
+            error!("No image target registered for part preview {}", spec.id);
+            continue;
+        };
+        let mesh = build_part_mesh(&spec.shape, false);
+        let Some(transform) = part_preview_transform(&mesh) else {
+            error!("Could not determine preview bounds for part {}", spec.id);
+            continue;
+        };
+        let mesh = meshes.add(mesh);
+        let style = catalog.visuals.get(&spec.id).copied().unwrap_or_default();
+        let material = materials.add(PartMaterial::for_part(spec, style, false));
+        let layer = RenderLayers::layer(layer_index + 1);
+
+        commands.spawn((
+            PartPreviewRenderEntity,
+            Camera2d,
+            Camera {
+                clear_color: ClearColorConfig::Custom(Color::srgba(0.0, 0.0, 0.0, 0.0)),
+                ..default()
+            },
+            RenderTarget::Image(target.clone().into()),
+            Projection::Orthographic(OrthographicProjection {
+                scaling_mode: ScalingMode::Fixed {
+                    width: PART_PREVIEW_WORLD_SPAN,
+                    height: PART_PREVIEW_WORLD_SPAN,
+                },
+                ..OrthographicProjection::default_2d()
+            }),
+            layer.clone(),
+        ));
+        commands.spawn((
+            PartPreviewRenderEntity,
+            PartPreviewModelAssets {
+                mesh: mesh.clone(),
+                material: material.clone(),
+            },
+            Mesh2d(mesh),
+            MeshMaterial2d(material),
+            transform,
+            layer,
+        ));
+    }
+}
+
+fn part_preview_transform(mesh: &Mesh) -> Option<Transform> {
+    let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION)?.as_float3()?;
+    let first = *positions.first()?;
+    let (min, max) = positions.iter().skip(1).fold(
+        (Vec2::new(first[0], first[1]), Vec2::new(first[0], first[1])),
+        |(min, max), position| {
+            let point = Vec2::new(position[0], position[1]);
+            (min.min(point), max.max(point))
+        },
+    );
+    let bounds = max - min;
+    let largest_dimension = bounds.max_element();
+    if !largest_dimension.is_finite() || largest_dimension <= f32::EPSILON {
+        return None;
+    }
+
+    let scale = PART_PREVIEW_MODEL_SPAN / largest_dimension;
+    let center = (min + max) * 0.5;
+    Some(Transform {
+        translation: Vec3::new(-center.x * scale, -center.y * scale, 0.0),
+        scale: Vec3::splat(scale),
+        ..default()
+    })
 }
 
 fn rasterize_lucide_icon(icon: Icon, size: u32, color: [f32; 3]) -> Result<Image, String> {
@@ -446,12 +414,12 @@ fn rasterize_lucide_icon(icon: Icon, size: u32, color: [f32; 3]) -> Result<Image
 }
 
 fn rasterize_svg_image(svg: &str, size: u32) -> Result<Image, String> {
-    let tree = Tree::from_str(&svg, &Options::default(), &Resolvers::default())
+    let tree = Tree::from_str(svg, &Options::default(), &Resolvers::default())
         .map_err(|err| format!("invalid embedded SVG: {err}"))?;
     let mut pixmap = Pixmap::new(size, size)
         .ok_or_else(|| format!("could not allocate {size}x{size} icon texture"))?;
     let svg_size = tree.size();
-    let transform = Transform::from_scale(
+    let transform = SvgTransform::from_scale(
         size as f32 / svg_size.width(),
         size as f32 / svg_size.height(),
     );
@@ -583,6 +551,8 @@ fn put_pixel(buf: &mut [u8], idx: usize, r: f32, g: f32, b: f32, a: f32) {
 impl Plugin for PartIconsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PartIconRegistry>()
+            .add_systems(OnEnter(GameMode::Editor), setup_part_preview_scene)
+            .add_systems(OnExit(GameMode::Editor), cleanup_part_preview_scene)
             .add_systems(Update, refresh_part_icons_on_catalog_change);
     }
 }
@@ -606,22 +576,33 @@ mod tests {
     }
 
     #[test]
-    fn part_catalog_icons_rasterize_visible_pixels() -> Result<(), String> {
+    fn catalog_mesh_previews_center_and_scale_each_part() -> Result<(), String> {
         let catalog = LivePartCatalog::default();
         for spec in catalog.sim_catalog.iter() {
-            let style = catalog.visuals.get(&spec.id).copied().unwrap_or_default();
-            let image = rasterize_part_preview(spec, style)?;
+            let mesh = build_part_mesh(&spec.shape, false);
+            let transform = part_preview_transform(&mesh)
+                .ok_or_else(|| format!("{} should have valid mesh bounds", spec.id))?;
+            let positions = mesh
+                .attribute(Mesh::ATTRIBUTE_POSITION)
+                .and_then(|attribute| attribute.as_float3())
+                .ok_or_else(|| format!("{} should have mesh positions", spec.id))?;
+            let mut min = Vec2::splat(f32::INFINITY);
+            let mut max = Vec2::splat(f32::NEG_INFINITY);
+            for position in positions {
+                let point = Vec2::new(position[0], position[1]) * transform.scale.x
+                    + transform.translation.truncate();
+                min = min.min(point);
+                max = max.max(point);
+            }
+
             assert!(
-                image.data.as_ref().is_some_and(|pixels| {
-                    pixels
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .filter(|pixel| pixel[3] > 0)
-                        .count()
-                        > 100
-                }),
-                "{} preview should contain a visible rendered part",
+                (min + max).length() < 1e-4,
+                "{} should be centered",
+                spec.id
+            );
+            assert!(
+                ((max - min).max_element() - PART_PREVIEW_MODEL_SPAN).abs() < 1e-4,
+                "{} should fit the preview frame",
                 spec.id
             );
         }

@@ -16,10 +16,12 @@
 
 // ---------- IMPORTS
 
+use crate::state::{PartVisualStyle, part_style_id};
 use bevy::prelude::*;
 use bevy::render::render_resource::AsBindGroup;
 use bevy::shader::ShaderRef;
 use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin};
+use kepler_core::PartSpec;
 
 // ---------- CONSTANTS
 
@@ -74,6 +76,22 @@ pub struct PartMaterial {
 pub struct KeplerShadersPlugin;
 
 // ---------- DECLARATIONS / IMPLEMENTATION
+
+impl PartMaterial {
+    pub(crate) fn for_part(spec: &PartSpec, style: PartVisualStyle, selected: bool) -> Self {
+        Self {
+            base_color: Vec4::from_array(style.base_color),
+            accent_color: Vec4::from_array(style.accent_color),
+            flags: Vec4::new(
+                style.emissive_strength,
+                if selected { 1.0 } else { 0.0 },
+                1.0,
+                0.0,
+            ),
+            thermal: Vec4::new(0.0, 1.0, part_style_id(spec), 0.0),
+        }
+    }
+}
 
 impl Material2d for AtmosphereMaterial {
     fn fragment_shader() -> ShaderRef {

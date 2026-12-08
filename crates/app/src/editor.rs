@@ -1575,17 +1575,9 @@ fn rebuild_editor_meshes_if_dirty(
             .unwrap_or_default();
         let selected = active_bp.selected_part_id == Some(part.instance_id);
         let mesh = get_or_build_mesh(&mut assets, &part.spec_id, &spec.shape, part.mirrored);
-        let material = assets.materials.add(PartMaterial {
-            base_color: Vec4::from_array(style.base_color),
-            accent_color: Vec4::from_array(style.accent_color),
-            flags: Vec4::new(
-                style.emissive_strength,
-                if selected { 1.0 } else { 0.0 },
-                1.0,
-                0.0,
-            ),
-            thermal: Vec4::new(0.0, 1.0, part_style_id(spec), 0.0),
-        });
+        let material = assets
+            .materials
+            .add(PartMaterial::for_part(spec, style, selected));
 
         commands.spawn((
             EditorEntity,
@@ -2492,7 +2484,9 @@ fn adjust_blueprint_size(
         .clamp(MIN_BLUEPRINT_SIZE_M, MAX_BLUEPRINT_SIZE_M);
     let height = (ed_state.blueprint_height_m + height_delta)
         .clamp(MIN_BLUEPRINT_SIZE_M, MAX_BLUEPRINT_SIZE_M);
-    if width == ed_state.blueprint_width_m && height == ed_state.blueprint_height_m {
+    let width_changed = (width - ed_state.blueprint_width_m).abs() >= f64::EPSILON;
+    let height_changed = (height - ed_state.blueprint_height_m).abs() >= f64::EPSILON;
+    if !width_changed && !height_changed {
         return;
     }
 
@@ -2634,16 +2628,16 @@ fn apply_editor_action(
             };
         }
         AttachAction::NarrowBlueprint => {
-            adjust_blueprint_size(active_bp, ed_state, catalog, -BLUEPRINT_SIZE_STEP_M, 0.0)
+            adjust_blueprint_size(active_bp, ed_state, catalog, -BLUEPRINT_SIZE_STEP_M, 0.0);
         }
         AttachAction::WidenBlueprint => {
-            adjust_blueprint_size(active_bp, ed_state, catalog, BLUEPRINT_SIZE_STEP_M, 0.0)
+            adjust_blueprint_size(active_bp, ed_state, catalog, BLUEPRINT_SIZE_STEP_M, 0.0);
         }
         AttachAction::ShortenBlueprint => {
-            adjust_blueprint_size(active_bp, ed_state, catalog, 0.0, -BLUEPRINT_SIZE_STEP_M)
+            adjust_blueprint_size(active_bp, ed_state, catalog, 0.0, -BLUEPRINT_SIZE_STEP_M);
         }
         AttachAction::LengthenBlueprint => {
-            adjust_blueprint_size(active_bp, ed_state, catalog, 0.0, BLUEPRINT_SIZE_STEP_M)
+            adjust_blueprint_size(active_bp, ed_state, catalog, 0.0, BLUEPRINT_SIZE_STEP_M);
         }
         AttachAction::RotateLeft => {
             if let Some(sel) = active_bp.selected_part_id {
@@ -3126,6 +3120,24 @@ fn draw_editor_gizmos(
         }
     }
 
+    draw_blueprint_grid(&mut gizmos, &ed_state, half_width, half_height);
+    if !matches!(ed_state.drag, DragPhase::Idle) {
+        draw_attach_nodes(&mut gizmos, &catalog, &active_bp);
+    }
+    draw_analysis_markers(&mut gizmos, &analysis);
+
+    if let Some(snap_m) = ed_state.snap_preview {
+        let sp = Vec2::new(snap_m.x as f32, snap_m.y as f32);
+        gizmos.circle_2d(sp, 0.30, Color::srgb(0.28, 1.0, 0.62));
+    }
+}
+
+fn draw_blueprint_grid(
+    gizmos: &mut Gizmos<'_, '_>,
+    ed_state: &EditorState,
+    half_width: f32,
+    half_height: f32,
+) {
     let grid_col = if ed_state.light_blueprint {
         Color::srgba(0.12, 0.22, 0.29, 0.16)
     } else {
@@ -3178,25 +3190,30 @@ fn draw_editor_gizmos(
         Vec2::new(0.0, half_height),
         Color::srgba(1.0, 0.68, 0.26, 0.30),
     );
+}
 
-    // Show available attach-node anchors while dragging a part
-    if !matches!(ed_state.drag, DragPhase::Idle) {
-        let node_col = Color::srgba(1.0, 0.68, 0.26, 0.55);
-        for part in &active_bp.blueprint.parts {
-            if let Some(spec) = catalog.sim_catalog.get(&part.spec_id) {
-                let p = Vec2::new(part.local_pos.x as f32, part.local_pos.y as f32);
-                if spec.stack_top {
-                    let top = p + Vec2::new(0.0, spec.shape.top_offset().y as f32);
-                    gizmos.circle_2d(top, 0.08, node_col);
-                }
-                if spec.stack_bottom {
-                    let bot = p + Vec2::new(0.0, spec.shape.bottom_offset().y as f32);
-                    gizmos.circle_2d(bot, 0.08, node_col);
-                }
+fn draw_attach_nodes(
+    gizmos: &mut Gizmos<'_, '_>,
+    catalog: &LivePartCatalog,
+    active_bp: &ActiveBlueprint,
+) {
+    let node_col = Color::srgba(1.0, 0.68, 0.26, 0.55);
+    for part in &active_bp.blueprint.parts {
+        if let Some(spec) = catalog.sim_catalog.get(&part.spec_id) {
+            let p = Vec2::new(part.local_pos.x as f32, part.local_pos.y as f32);
+            if spec.stack_top {
+                let top = p + Vec2::new(0.0, spec.shape.top_offset().y as f32);
+                gizmos.circle_2d(top, 0.08, node_col);
+            }
+            if spec.stack_bottom {
+                let bot = p + Vec2::new(0.0, spec.shape.bottom_offset().y as f32);
+                gizmos.circle_2d(bot, 0.08, node_col);
             }
         }
     }
+}
 
+fn draw_analysis_markers(gizmos: &mut Gizmos<'_, '_>, analysis: &BlueprintAnalysis) {
     // Yellow Center of Mass (CoM) reticle
     let center_of_mass_position =
         Vec2::new(analysis.com_local.x as f32, analysis.com_local.y as f32);
@@ -3232,11 +3249,6 @@ fn draw_editor_gizmos(
         center_of_pressure_position + Vec2::new(0.24, -0.24),
         center_of_pressure_color,
     );
-
-    if let Some(snap_m) = ed_state.snap_preview {
-        let sp = Vec2::new(snap_m.x as f32, snap_m.y as f32);
-        gizmos.circle_2d(sp, 0.30, Color::srgb(0.28, 1.0, 0.62));
-    }
 }
 
 fn editor_hint(
@@ -3318,9 +3330,7 @@ fn update_editor_readouts_and_highlights(
             }
             _ => false,
         };
-        *border = if in_hand {
-            uniform_border(UI_ACCENT)
-        } else if pbtn.0 == active_bp.active_palette_spec {
+        *border = if in_hand || pbtn.0 == active_bp.active_palette_spec {
             uniform_border(UI_ACCENT)
         } else {
             uniform_border(BTN_BORDER)
@@ -3558,6 +3568,24 @@ mod tests {
     }
 
     #[test]
+    fn removing_an_out_of_bounds_root_leaves_analyzable_empty_blueprint() {
+        let catalog = LivePartCatalog::default();
+        let mut blueprint = VesselBlueprint::new("Empty blueprint test");
+        blueprint.add_root("command_pod", 0);
+        for root in &mut blueprint.parts {
+            root.local_pos = DVec2::new(12.0, 0.0);
+        }
+
+        assert_eq!(
+            prune_parts_outside_bounds(&mut blueprint, &catalog, 16.0, 16.0),
+            1
+        );
+        assert_eq!(blueprint.parts.as_slice(), &[]);
+        let analysis = analyze_blueprint(&blueprint, &catalog.sim_catalog);
+        assert!(analysis.wet_mass_kg.abs() < f64::EPSILON);
+    }
+
+    #[test]
     fn centerline_radial_symmetry_places_a_mirrored_pair() {
         let catalog = LivePartCatalog::default();
         let mut blueprint = VesselBlueprint::new("Symmetry test");
@@ -3600,9 +3628,10 @@ mod tests {
         };
         let placed =
             attach_with_optional_symmetry(&mut blueprint, &catalog, &target, "tank_small", true);
-        let twin = blueprint.find_mirror_twin(placed).unwrap();
+        let twin = blueprint.find_mirror_twin(placed);
+        assert!(twin.is_some());
         for part in &mut blueprint.parts {
-            if part.instance_id == placed || part.instance_id == twin {
+            if part.instance_id == placed || Some(part.instance_id) == twin {
                 part.stage = 4;
             }
         }
@@ -3621,7 +3650,7 @@ mod tests {
             blueprint
                 .parts
                 .iter()
-                .filter(|part| part.instance_id == placed || part.instance_id == twin)
+                .filter(|part| part.instance_id == placed || Some(part.instance_id) == twin)
                 .all(|part| part.stage == 1)
         );
     }

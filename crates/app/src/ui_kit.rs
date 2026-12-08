@@ -34,7 +34,6 @@ pub const UI_DIM: Color = Color::srgba(0.68, 0.82, 0.92, 0.85);
 
 pub const BTN_BG: Color = Color::srgba(0.06, 0.09, 0.13, 0.96);
 pub const BTN_BORDER: Color = Color::srgba(1.0, 0.66, 0.24, 0.54);
-pub const BORDER_ON: Color = Color::srgba(0.28, 0.96, 0.62, 0.96);
 #[allow(dead_code)]
 pub const BORDER_SELECTED: Color = Color::srgba(1.0, 0.68, 0.26, 0.96);
 
