@@ -598,7 +598,7 @@ impl SimWorld {
         let Some(vessel) = self.vessels.iter().find(|v| v.id == vessel_id) else {
             return TrajectoryPrediction::default();
         };
-        if self.bodies.is_empty() || vessel.crashed {
+        if self.bodies.is_empty() || vessel.landed || vessel.crashed {
             return TrajectoryPrediction::default();
         }
 
@@ -638,6 +638,7 @@ impl SimWorld {
         let mut prev_alt_2: Option<(f64, DVec2)> = None;
         let mut prev_alt_1: Option<(f64, DVec2)> = None;
         let mut elapsed = 0.0;
+        let mut body_positions_before = Vec::with_capacity(bodies.len());
 
         let mut best_moon_dist = f64::INFINITY;
         let mut best_moon_rel_speed = None;
@@ -681,6 +682,10 @@ impl SimWorld {
                 dt = (m.lead_time_s - elapsed).max(0.05);
             }
 
+            let v_pos_before = v_pos;
+            body_positions_before.clear();
+            body_positions_before.extend(bodies.iter().map(|body| body.pos));
+
             let (b_acc_0, v_acc_0) = compute_coast_accelerations(&bodies, v_pos);
             let mut b_vhalf = Vec::with_capacity(bodies.len());
             for (i, b) in bodies.iter_mut().enumerate() {
@@ -701,22 +706,27 @@ impl SimWorld {
             v_vel = v_vhalf + v_acc_1 * (0.5 * dt);
             elapsed += dt;
 
-            let mut impacted = false;
-            for b in &bodies {
-                let dist = v_pos.distance(b.pos);
-                if dist <= b.radius_m {
-                    let hit_pos = b.pos + (v_pos - b.pos).normalize_or_zero() * b.radius_m;
-                    points.push(hit_pos);
-                    markers.push(ApsisMarker {
-                        kind: ApsisKind::Impact,
-                        world_pos: hit_pos,
-                        altitude_m: 0.0,
-                    });
-                    impacted = true;
+            let mut impact_pos = None;
+            for (index, b) in bodies.iter().enumerate() {
+                let Some(body_pos_before) = body_positions_before.get(index).copied() else {
+                    continue;
+                };
+                let relative_start = v_pos_before - body_pos_before;
+                let relative_end = v_pos - b.pos;
+                if let Some(t) = segment_circle_entry(relative_start, relative_end, b.radius_m) {
+                    let body_pos = body_pos_before + (b.pos - body_pos_before) * t;
+                    let relative_pos = relative_start + (relative_end - relative_start) * t;
+                    impact_pos = Some(body_pos + relative_pos);
                     break;
                 }
             }
-            if impacted {
+            if let Some(hit_pos) = impact_pos {
+                points.push(hit_pos);
+                markers.push(ApsisMarker {
+                    kind: ApsisKind::Impact,
+                    world_pos: hit_pos,
+                    altitude_m: 0.0,
+                });
                 break;
             }
 
@@ -1180,6 +1190,28 @@ impl SimWorld {
     }
 }
 
+fn segment_circle_entry(start: DVec2, end: DVec2, radius_m: f64) -> Option<f64> {
+    let direction = end - start;
+    let a = direction.length_squared();
+    if a <= f64::EPSILON {
+        return None;
+    }
+
+    let c = start.length_squared() - radius_m * radius_m;
+    if c <= 0.0 {
+        return Some(0.0);
+    }
+
+    let b = 2.0 * start.dot(direction);
+    let discriminant = b * b - 4.0 * a * c;
+    if discriminant < 0.0 {
+        return None;
+    }
+
+    let t = (-b - discriminant.sqrt()) / (2.0 * a);
+    (0.0..=1.0).contains(&t).then_some(t)
+}
+
 fn compute_coast_accelerations(bodies: &[BodyPoint], v_pos: DVec2) -> (Vec<DVec2>, DVec2) {
     let mut b_acc = vec![DVec2::ZERO; bodies.len()];
     let mut v_acc = DVec2::ZERO;
@@ -1589,6 +1621,62 @@ mod tests {
             pred.markers.iter().any(|m| m.kind == ApsisKind::Apoapsis),
             "expected apoapsis marker on elliptical orbit"
         );
+    }
+
+    #[test]
+    fn impact_prediction_uses_the_segment_surface_intersection() {
+        let t = segment_circle_entry(DVec2::new(0.0, 20.0), DVec2::new(20.0, 0.0), 15.0)
+            .expect("segment crosses the circle");
+        let impact = DVec2::new(0.0, 20.0) + (DVec2::new(20.0, 0.0) - DVec2::new(0.0, 20.0)) * t;
+
+        assert!((impact.length() - 15.0).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn landed_vessel_has_no_coast_impact_prediction() {
+        let planet = CelestialBody::kepler_prime();
+        let cat = default_part_catalog();
+        let mut bp = VesselBlueprint::new("LandedProbe");
+        bp.add_root("command_pod", 0);
+        let mut vessel = Vessel::from_blueprint(1, &bp, &cat).expect("valid probe");
+        vessel.pos = DVec2::new(planet.radius_m + 10.0, 0.0);
+        vessel.landed = true;
+
+        let mut world = SimWorld::new();
+        world.bodies.push(planet);
+        world.vessels.push(vessel);
+        world.active_vessel_id = Some(1);
+
+        let prediction = world.predict_trajectory(1, PredictionOptions::default());
+        assert!(prediction.points_world.is_empty());
+        assert!(prediction.markers.is_empty());
+    }
+
+    #[test]
+    fn high_speed_impact_prediction_marks_the_swept_surface_point() {
+        let planet = CelestialBody::kepler_prime();
+        let radius = planet.radius_m;
+        let cat = default_part_catalog();
+        let mut bp = VesselBlueprint::new("ImpactProbe");
+        bp.add_root("command_pod", 0);
+        let mut vessel = Vessel::from_blueprint(1, &bp, &cat).expect("valid probe");
+        vessel.pos = DVec2::new(0.0, radius + 1_000.0);
+        vessel.vel = DVec2::new(100_000.0, -100_000.0);
+
+        let mut world = SimWorld::new();
+        world.bodies.push(planet);
+        world.vessels.push(vessel);
+        world.active_vessel_id = Some(1);
+
+        let prediction = world.predict_trajectory(1, PredictionOptions::default());
+        let impact = prediction
+            .markers
+            .iter()
+            .find(|marker| marker.kind == ApsisKind::Impact)
+            .expect("trajectory intersects the planet");
+
+        assert!((impact.world_pos.length() - radius).abs() < 1.0e-6);
+        assert!(impact.world_pos.x.abs() < 2_000.0);
     }
 
     #[test]

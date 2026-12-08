@@ -13,6 +13,8 @@ kepler_core = { package = "core", path = "../core" }
 bevy = { version = "0.20.1", default-features = false, features = ["2d", "ui", "file_watcher"] }
 ron = "0.12"
 serde = { version = "1.0", features = ["derive"] }
+lucide-static-svg = "1.88.0"
+resvg = { version = "0.51.0", default-features = false }
 
 [features]
 default = []

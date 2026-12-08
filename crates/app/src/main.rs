@@ -54,7 +54,13 @@ fn toggle_fullscreen(
             window.mode,
             WindowMode::BorderlessFullscreen(MonitorSelection::Current)
         );
-        let _ = save_io::save_settings(settings.borderless_fullscreen, settings.show_tutorial);
+        if let Err(err) = save_io::save_settings(
+            settings.borderless_fullscreen,
+            settings.show_tutorial,
+            settings.show_on_screen_controls,
+        ) {
+            warn!("Could not save settings: {err}");
+        }
     }
 }
 

@@ -33,8 +33,8 @@ use crate::state::{
     ActiveBlueprint, ActiveLaunchSystem, GameMode, LivePartCatalog, part_style_id, uniform_border,
 };
 use crate::ui_kit::{
-    BORDER_ON, BTN_BORDER, Tooltip, UI_ACCENT, UI_DIM, UI_OK, UI_TEXT, button_bundle,
-    divider_bundle, panel_bundle, text_button,
+    BTN_BG, BTN_BORDER, Tooltip, UI_ACCENT, UI_DIM, UI_OK, UI_TEXT, button_bundle, divider_bundle,
+    panel_bundle, text_button,
 };
 use bevy::ecs::system::SystemParam;
 use bevy::input::ButtonState;
@@ -59,10 +59,18 @@ const INSPECTOR_PANEL_WIDTH: f32 = 340.0;
 const DRAG_THRESHOLD_PX: f32 = 7.0;
 const CLICK_SLOP_PX: f32 = 6.0;
 const MAX_UNDO_HISTORY: usize = 60;
+const INITIAL_BLUEPRINT_WIDTH_M: f64 = 32.0;
+const INITIAL_BLUEPRINT_HEIGHT_M: f64 = 48.0;
+const MIN_BLUEPRINT_SIZE_M: f64 = 8.0;
+const MAX_BLUEPRINT_SIZE_M: f64 = 512.0;
+const BLUEPRINT_SIZE_STEP_M: f64 = 1.0;
 const TOOLBAR_W: f32 = 352.0;
 const TOOLBAR_H: f32 = 38.0;
 const TOP_BAR_CLEARANCE: f32 = 64.0;
 const SNAP_RADIUS_PX: f64 = 52.0;
+const EDITOR_SURFACE: Color = Color::srgba(0.035, 0.052, 0.078, 0.96);
+const EDITOR_CARD: Color = Color::srgba(0.052, 0.074, 0.105, 0.98);
+const EDITOR_LINE: Color = Color::srgba(1.0, 0.66, 0.24, 0.42);
 
 // ---------- TYPES
 
@@ -113,12 +121,17 @@ enum EditorText {
     SymLabel,
     Brush,
     Hint,
+    BlueprintBounds,
+    CanvasTheme,
+    AttachedMovement,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ToggleKind {
     Symmetry,
     Snap,
+    CanvasTheme,
+    MoveAttached,
 }
 
 #[derive(Component)]
@@ -132,6 +145,12 @@ enum AttachAction {
     AutoAttach,
     ToggleSymmetry,
     ToggleSnap,
+    ToggleCanvasTheme,
+    ToggleAttachedMovement,
+    NarrowBlueprint,
+    WidenBlueprint,
+    ShortenBlueprint,
+    LengthenBlueprint,
     RotateLeft,
     RotateRight,
     FlipMirror,
@@ -196,6 +215,7 @@ enum DragPhase {
         part_id: u64,
         last_world: DVec2,
         is_root: bool,
+        move_attached: bool,
     },
     /// Left-drag on empty space pans the view; a plain click deselects.
     PanningCanvas {
@@ -219,6 +239,10 @@ struct EditorState {
     crafts_drawer_open: bool,
     symmetry_2x: bool,
     snap_nodes: bool,
+    move_attached_parts: bool,
+    blueprint_width_m: f64,
+    blueprint_height_m: f64,
+    light_blueprint: bool,
     renaming_craft: bool,
     drag: DragPhase,
     snap_preview: Option<DVec2>,
@@ -310,6 +334,10 @@ impl Default for EditorState {
             crafts_drawer_open: false,
             symmetry_2x: false,
             snap_nodes: true,
+            move_attached_parts: false,
+            blueprint_width_m: INITIAL_BLUEPRINT_WIDTH_M,
+            blueprint_height_m: INITIAL_BLUEPRINT_HEIGHT_M,
+            light_blueprint: false,
             renaming_craft: false,
             drag: DragPhase::Idle,
             snap_preview: None,
@@ -317,7 +345,7 @@ impl Default for EditorState {
             right_press: None,
             undo_stack: VecDeque::new(),
             redo_stack: VecDeque::new(),
-            status_note: String::from("Pick a part on the left, then click the bay to place it."),
+            status_note: String::from("Pick a part, then place it inside the blueprint boundary."),
         }
     }
 }
@@ -361,12 +389,32 @@ fn setup_editor(
 fn cleanup_editor(
     mut commands: Commands<'_, '_>,
     query: Query<'_, '_, Entity, With<EditorEntity>>,
+    mut camera_q: Query<'_, '_, &mut Camera, With<MainCamera>>,
 ) {
     for entity in &query {
         commands.entity(entity).despawn();
     }
+    if let Ok(mut camera) = camera_q.single_mut() {
+        camera.clear_color = ClearColorConfig::Default;
+    }
     commands.remove_resource::<EditorState>();
     commands.remove_resource::<EditorMeshCache>();
+}
+
+fn sync_editor_canvas_theme(
+    ed_state: Res<'_, EditorState>,
+    mut camera_q: Query<'_, '_, &mut Camera, With<MainCamera>>,
+) {
+    let target = if ed_state.light_blueprint {
+        Color::srgb(0.82, 0.87, 0.90)
+    } else {
+        Color::srgb(0.018, 0.030, 0.048)
+    };
+    if let Ok(mut camera) = camera_q.single_mut()
+        && !matches!(camera.clear_color, ClearColorConfig::Custom(current) if current == target)
+    {
+        camera.clear_color = ClearColorConfig::Custom(target);
+    }
 }
 
 fn bind_action(cmd: &mut EntityCommands<'_>, action: AttachAction) {
@@ -389,9 +437,28 @@ fn bind_action(cmd: &mut EntityCommands<'_>, action: AttachAction) {
     );
 }
 
-fn spawn_icon(parent: &mut ChildSpawnerCommands<'_>, handle: Handle<Image>, size: f32) {
+fn spawn_part_preview(parent: &mut ChildSpawnerCommands<'_>, handle: Handle<Image>, size: f32) {
     parent.spawn((
         ImageNode::new(handle),
+        Pickable::IGNORE,
+        Node {
+            width: px(size),
+            height: px(size),
+            min_width: px(size),
+            min_height: px(size),
+            flex_shrink: 0.0,
+            ..default()
+        },
+    ));
+}
+
+fn spawn_ui_icon(parent: &mut ChildSpawnerCommands<'_>, handle: Handle<Image>, size: f32) {
+    parent.spawn((
+        ImageNode {
+            image: handle,
+            color: UI_ACCENT,
+            ..default()
+        },
         Pickable::IGNORE,
         Node {
             width: px(size),
@@ -476,8 +543,8 @@ fn part_summary(spec: &PartSpec) -> String {
 
 #[allow(clippy::too_many_lines)]
 fn spawn_editor_ui(commands: &mut Commands<'_, '_>, icons: &PartIconRegistry) {
-    let panel_bg = BackgroundColor(Color::srgba(0.04, 0.07, 0.12, 0.92));
-    let border = uniform_border(Color::srgba(0.18, 0.65, 0.88, 0.55));
+    let panel_bg = BackgroundColor(EDITOR_SURFACE);
+    let border = uniform_border(EDITOR_LINE);
 
     // ---- Left panel: parts catalog, brush card, quick attach
     commands
@@ -550,8 +617,8 @@ fn spawn_editor_ui(commands: &mut Commands<'_, '_>, icons: &PartIconRegistry) {
                         border_radius: BorderRadius::all(CornerRadius::circular(px(4.0))),
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(0.06, 0.10, 0.17, 0.96)),
-                    uniform_border(Color::srgba(0.32, 0.72, 0.92, 0.45)),
+                    BackgroundColor(EDITOR_CARD),
+                    uniform_border(EDITOR_LINE),
                 ))
                 .with_children(|card| {
                     card.spawn((
@@ -586,10 +653,9 @@ fn spawn_editor_ui(commands: &mut Commands<'_, '_>, icons: &PartIconRegistry) {
 
             parent.spawn((EditorText::SymStatus, label_text("", 11.0, UI_OK)));
             parent.spawn(label_text(
-                "Click a part, then click the bay (Shift: keep placing)\n\
-                 Drag parts in or around the rocket | Right-click: delete\n\
-                 Drag empty space: pan | Scroll: zoom | Q/E rotate | F flip\n\
-                 Ctrl+Drag: move one part | Alt+Drag: clone",
+                "Click a part, then click the blueprint to place it\n\
+                 Drag empty space to pan | Scroll to zoom | Q/E rotate | F flip\n\
+                 Move attached parts is OFF by default | Alt-drag: clone",
                 10.0,
                 UI_DIM,
             ));
@@ -620,7 +686,7 @@ fn spawn_editor_ui(commands: &mut Commands<'_, '_>, icons: &PartIconRegistry) {
 
                 let mut sym = bar.spawn(button_bundle(
                     Some(86.0),
-                    "Mirror symmetry [X]\nParts placed, moved, rotated or staged on one side are mirrored on the other.",
+                    "Mirror symmetry [X]. Start with the highlighted centerline part, then add radial parts.",
                 ));
                 sym.insert(ToggleButton(ToggleKind::Symmetry));
                 bind_action(&mut sym, AttachAction::ToggleSymmetry);
@@ -655,7 +721,7 @@ fn spawn_editor_ui(commands: &mut Commands<'_, '_>, icons: &PartIconRegistry) {
                 bind_action(&mut save, AttachAction::SaveCraft);
                 save.with_children(|b| {
                     if let Some(h) = icons.ui_icons.get(&UiIconKind::Save) {
-                        spawn_icon(b, h.clone(), 14.0);
+                        spawn_ui_icon(b, h.clone(), 14.0);
                     }
                     b.spawn(label_text("Save", 11.0, UI_TEXT));
                 });
@@ -667,9 +733,69 @@ fn spawn_editor_ui(commands: &mut Commands<'_, '_>, icons: &PartIconRegistry) {
                 bind_action(&mut lib, AttachAction::ToggleCraftsDrawer);
                 lib.with_children(|b| {
                     if let Some(h) = icons.ui_icons.get(&UiIconKind::Load) {
-                        spawn_icon(b, h.clone(), 14.0);
+                        spawn_ui_icon(b, h.clone(), 14.0);
                     }
                     b.spawn(label_text("Library", 11.0, UI_TEXT));
+                });
+            });
+        });
+
+    // ---- Blueprint controls: fit the workspace to the vehicle and tune its contrast
+    commands
+        .spawn((
+            EditorEntity,
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(PALETTE_PANEL_WIDTH + 24.0),
+                right: px(INSPECTOR_PANEL_WIDTH + 24.0),
+                top: px(62.0),
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+        ))
+        .with_children(|row| {
+            row.spawn(panel_bundle()).with_children(|bar| {
+                bar.spawn((
+                    EditorText::BlueprintBounds,
+                    label_text("", 10.5, UI_ACCENT),
+                ));
+                for (label, tip, action) in [
+                    ("W -", "Narrow blueprint by 1 m", AttachAction::NarrowBlueprint),
+                    ("W +", "Widen blueprint by 1 m", AttachAction::WidenBlueprint),
+                    ("H -", "Shorten blueprint by 1 m", AttachAction::ShortenBlueprint),
+                    ("H +", "Lengthen blueprint by 1 m", AttachAction::LengthenBlueprint),
+                ] {
+                    let mut button = text_button(bar, label, tip, Some(40.0));
+                    bind_action(&mut button, action);
+                }
+
+                bar.spawn(divider_bundle());
+
+                let mut theme = bar.spawn(button_bundle(
+                    Some(116.0),
+                    "Switch the blueprint between high-contrast dark and light backgrounds",
+                ));
+                theme.insert(ToggleButton(ToggleKind::CanvasTheme));
+                bind_action(&mut theme, AttachAction::ToggleCanvasTheme);
+                theme.with_children(|button| {
+                    button.spawn((
+                        EditorText::CanvasTheme,
+                        label_text("Light canvas", 10.5, UI_TEXT),
+                    ));
+                });
+
+                let mut group_move = bar.spawn(button_bundle(
+                    Some(146.0),
+                    "When ON, dragging a part also moves its attached parts. OFF moves only the selected part.",
+                ));
+                group_move.insert(ToggleButton(ToggleKind::MoveAttached));
+                bind_action(&mut group_move, AttachAction::ToggleAttachedMovement);
+                group_move.with_children(|button| {
+                    button.spawn((
+                        EditorText::AttachedMovement,
+                        label_text("Move attached OFF", 10.5, UI_TEXT),
+                    ));
                 });
             });
         });
@@ -697,8 +823,8 @@ fn spawn_editor_ui(commands: &mut Commands<'_, '_>, icons: &PartIconRegistry) {
                     border_radius: BorderRadius::all(CornerRadius::circular(px(5.0))),
                     ..default()
                 },
-                BackgroundColor(Color::srgba(0.03, 0.06, 0.11, 0.86)),
-                uniform_border(Color::srgba(0.20, 0.72, 0.94, 0.40)),
+                BackgroundColor(EDITOR_SURFACE),
+                uniform_border(EDITOR_LINE),
             ))
             .with_children(|pill| {
                 pill.spawn((EditorText::Hint, label_text("", 11.5, UI_TEXT)));
@@ -725,56 +851,63 @@ fn spawn_editor_ui(commands: &mut Commands<'_, '_>, icons: &PartIconRegistry) {
                 border_radius: BorderRadius::all(CornerRadius::circular(px(6.0))),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.03, 0.06, 0.11, 0.95)),
-            uniform_border(Color::srgba(0.28, 0.92, 1.0, 0.80)),
+            BackgroundColor(EDITOR_SURFACE),
+            uniform_border(EDITOR_LINE),
         ))
         .with_children(|bar| {
             let tools = [
                 (
-                    "Rot+",
                     "Rotate +15 deg [Q]  (Shift+Q: 90 deg)",
                     AttachAction::RotateLeft,
+                    UiIconKind::TurnLeft,
                 ),
                 (
-                    "Rot-",
                     "Rotate -15 deg [E]  (Shift+E: 90 deg)",
                     AttachAction::RotateRight,
+                    UiIconKind::TurnRight,
                 ),
                 (
-                    "Flip",
                     "Mirror the part left/right [F]",
                     AttachAction::FlipMirror,
+                    UiIconKind::Flip,
                 ),
                 (
-                    "Copy",
                     "Clone this part and everything attached below it [Ctrl+D]",
                     AttachAction::DuplicateSelected,
+                    UiIconKind::Copy,
                 ),
                 (
-                    "CF",
                     "Toggle fuel crossfeed through this decoupler",
                     AttachAction::ToggleCrossfeed,
+                    UiIconKind::Crossfeed,
                 ),
                 (
-                    "S-",
-                    "Move to an earlier stage [ [ ]",
+                    "Move this part one stage earlier",
                     AttachAction::StageDown,
+                    UiIconKind::ArrowUp,
                 ),
-                ("S+", "Move to a later stage [ ] ]", AttachAction::StageUp),
                 (
-                    "Del",
+                    "Move this part one stage later",
+                    AttachAction::StageUp,
+                    UiIconKind::ArrowDown,
+                ),
+                (
                     "Delete part and its attachments [Del] (right-click also deletes)",
                     AttachAction::DeleteSelected,
+                    UiIconKind::Delete,
                 ),
             ];
-            for (label, tip, action) in tools {
-                let mut b = text_button(bar, label, tip, Some(38.0));
+            for (tip, action, icon_kind) in tools {
+                let mut b = text_button(bar, "", tip, Some(38.0));
                 bind_action(&mut b, action);
-                if label == "CF" {
+                if matches!(action, AttachAction::ToggleCrossfeed) {
                     b.insert(CrossfeedToolButton);
                 }
-                if label == "Del" {
+                if matches!(action, AttachAction::DeleteSelected) {
                     b.insert(uniform_border(Color::srgba(0.92, 0.34, 0.34, 0.7)));
+                }
+                if let Some(handle) = icons.ui_icons.get(&icon_kind).cloned() {
+                    b.with_children(|button| spawn_ui_icon(button, handle, 14.0));
                 }
             }
         });
@@ -834,8 +967,8 @@ fn spawn_editor_ui(commands: &mut Commands<'_, '_>, icons: &PartIconRegistry) {
                             border_radius: BorderRadius::all(CornerRadius::circular(px(4.0))),
                             ..default()
                         },
-                        BackgroundColor(Color::srgba(0.06, 0.10, 0.17, 0.96)),
-                        uniform_border(Color::srgba(0.32, 0.72, 0.92, 0.5)),
+                        BackgroundColor(EDITOR_CARD),
+                        uniform_border(EDITOR_LINE),
                     ))
                     .with_children(|drawer| {
                         drawer.spawn(label_text("CRAFT LIBRARY", 11.0, UI_ACCENT));
@@ -862,7 +995,7 @@ fn spawn_editor_ui(commands: &mut Commands<'_, '_>, icons: &PartIconRegistry) {
                                     bind_action(&mut b, action);
                                     if let Some(h) = icons.ui_icons.get(&UiIconKind::RocketPreset) {
                                         let handle = h.clone();
-                                        b.with_children(|c| spawn_icon(c, handle, 14.0));
+                                        b.with_children(|c| spawn_ui_icon(c, handle, 14.0));
                                     }
                                 }
                             });
@@ -880,10 +1013,11 @@ fn spawn_editor_ui(commands: &mut Commands<'_, '_>, icons: &PartIconRegistry) {
                         ));
                     });
 
+                    body.spawn(label_text("STAGING SEQUENCE", 11.0, UI_ACCENT));
                     body.spawn(label_text(
-                        "STAGE STACK (click to select, ^/v to shift stage)",
-                        11.0,
-                        UI_ACCENT,
+                        "Select a part to edit its firing order.",
+                        9.5,
+                        UI_DIM,
                     ));
 
                     body.spawn((
@@ -925,7 +1059,7 @@ fn spawn_editor_ui(commands: &mut Commands<'_, '_>, icons: &PartIconRegistry) {
             bind_action(&mut launch, AttachAction::Launch);
             launch.with_children(|btn| {
                 if let Some(handle) = icons.ui_icons.get(&UiIconKind::Launch) {
-                    spawn_icon(btn, handle.clone(), 16.0);
+                    spawn_ui_icon(btn, handle.clone(), 16.0);
                 }
                 btn.spawn(label_text("LAUNCH TO PAD [Enter]", 13.0, UI_TEXT));
             });
@@ -951,8 +1085,8 @@ fn spawn_category_tab(
             border_radius: BorderRadius::all(CornerRadius::circular(px(4.0))),
             ..default()
         },
-        BackgroundColor(Color::srgba(0.08, 0.14, 0.22, 0.92)),
-        uniform_border(Color::srgba(0.24, 0.52, 0.72, 0.5)),
+        BackgroundColor(BTN_BG),
+        uniform_border(BTN_BORDER),
     ))
     .observe(
         move |_act: On<'_, '_, Activate>, mut ed_state: ResMut<'_, EditorState>| {
@@ -963,7 +1097,11 @@ fn spawn_category_tab(
     .with_children(|btn| {
         if let Some(handle) = icons.ui_icons.get(&icon_kind) {
             btn.spawn((
-                ImageNode::new(handle.clone()),
+                ImageNode {
+                    image: handle.clone(),
+                    color: UI_ACCENT,
+                    ..default()
+                },
                 Pickable::IGNORE,
                 Node {
                     width: px(14.0),
@@ -978,7 +1116,7 @@ fn spawn_category_tab(
         btn.spawn((
             Text::new(label),
             TextFont::from_font_size(10.0),
-            TextColor(Color::srgb(0.88, 0.96, 1.0)),
+            TextColor(UI_TEXT),
             Pickable::IGNORE,
         ));
     });
@@ -1032,9 +1170,9 @@ fn rebuild_palette_grid_if_dirty(
                 PaletteButton(spec.id.clone()),
                 Tooltip(part_summary(spec)),
                 Node {
-                    width: px(84.0),
-                    height: px(100.0),
-                    padding: UiRect::all(px(4.0)),
+                    width: px(132.0),
+                    height: px(116.0),
+                    padding: UiRect::all(px(6.0)),
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Center,
                     justify_content: JustifyContent::SpaceBetween,
@@ -1042,8 +1180,8 @@ fn rebuild_palette_grid_if_dirty(
                     border_radius: BorderRadius::all(CornerRadius::circular(px(5.0))),
                     ..default()
                 },
-                BackgroundColor(Color::srgba(0.08, 0.14, 0.22, 0.92)),
-                uniform_border(Color::srgba(0.24, 0.52, 0.72, 0.5)),
+                BackgroundColor(BTN_BG),
+                uniform_border(BTN_BORDER),
             ))
             .observe(
                 move |_act: On<'_, '_, Activate>, mut active_bp: ResMut<'_, ActiveBlueprint>| {
@@ -1051,15 +1189,11 @@ fn rebuild_palette_grid_if_dirty(
                 },
             )
             .with_children(|tile| {
-                if let Some(icon_h) = icons.part_icons.get(&spec.id) {
-                    spawn_icon(tile, icon_h.clone(), 52.0);
+                if let Some(preview) = icons.part_previews.get(&spec.id) {
+                    spawn_part_preview(tile, preview.clone(), 68.0);
                 }
-                tile.spawn(label_text(
-                    short_name(&spec.display_name),
-                    9.5,
-                    Color::srgb(0.88, 0.96, 1.0),
-                ));
-                tile.spawn(label_text(badge, 9.5, Color::srgba(0.76, 0.92, 1.0, 0.75)));
+                tile.spawn(label_text(short_name(&spec.display_name), 10.0, UI_TEXT));
+                tile.spawn(label_text(badge, 9.5, UI_DIM));
             });
         }
     });
@@ -1071,6 +1205,7 @@ fn rebuild_stage_and_craft_lists_if_dirty(
     mut ed_state: ResMut<'_, EditorState>,
     active_bp: Res<'_, ActiveBlueprint>,
     catalog: Res<'_, LivePartCatalog>,
+    icons: Res<'_, PartIconRegistry>,
     mut lists: EditorUiLists<'_, '_>,
 ) {
     if let Ok(mut cbox) = lists.craft_box_q.single_mut() {
@@ -1092,7 +1227,15 @@ fn rebuild_stage_and_craft_lists_if_dirty(
                 commands.entity(c).despawn();
             }
         }
-        let mut by_stage: BTreeMap<u32, Vec<(u64, String, bool)>> = BTreeMap::new();
+        let selected_stage = active_bp.selected_part_id.and_then(|selected_id| {
+            active_bp
+                .blueprint
+                .parts
+                .iter()
+                .find(|part| part.instance_id == selected_id)
+                .map(|part| part.stage)
+        });
+        let mut by_stage: BTreeMap<u32, Vec<(u64, String, String, bool)>> = BTreeMap::new();
         for p in &active_bp.blueprint.parts {
             let name = catalog
                 .sim_catalog
@@ -1110,106 +1253,150 @@ fn rebuild_stage_and_craft_lists_if_dirty(
             by_stage.entry(p.stage).or_default().push((
                 p.instance_id,
                 label,
+                p.spec_id.clone(),
                 active_bp.selected_part_id == Some(p.instance_id),
             ));
         }
 
         commands.entity(stage_root).with_children(|col| {
+            col.spawn((
+                Text::new("FIRING ORDER"),
+                TextFont::from_font_size(10.0),
+                TextColor(UI_DIM),
+            ));
+            if by_stage.is_empty() {
+                col.spawn(label_text("No stages yet. Place the first part to begin.", 9.5, UI_DIM));
+            }
             for (st, items) in by_stage {
+                let selected = selected_stage == Some(st);
+                let border = if selected { UI_ACCENT } else { EDITOR_LINE };
+                let stage_number = st + 1;
+                let part_count = items.len();
                 col.spawn((
-                    Text::new(format!("Stage S{}", st + 1)),
-                    TextFont::from_font_size(11.0),
-                    TextColor(Color::srgb(0.95, 0.80, 0.25)),
-                ));
-                for (pid, label, selected) in items {
-                    let row_border = if selected {
-                        Color::srgba(0.28, 0.92, 1.0, 0.95)
-                    } else {
-                        Color::srgba(0.20, 0.38, 0.54, 0.45)
-                    };
-                    col.spawn(Node {
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(4.0),
+                        padding: UiRect::all(px(6.0)),
+                        border: UiRect::all(px(1.0)),
+                        border_radius: BorderRadius::all(CornerRadius::circular(px(4.0))),
+                        ..default()
+                    },
+                    BackgroundColor(EDITOR_CARD),
+                    uniform_border(border),
+                ))
+                .with_children(|card| {
+                    card.spawn(Node {
                         flex_direction: FlexDirection::Row,
                         align_items: AlignItems::Center,
                         justify_content: JustifyContent::SpaceBetween,
-                        column_gap: px(4.0),
                         ..default()
                     })
-                    .with_children(|row| {
-                        row.spawn((
-                            Button,
-                            Hovered::default(),
-                            Node {
-                                flex_grow: 1.0,
-                                padding: UiRect::axes(px(6.0), px(3.0)),
-                                border: UiRect::all(px(1.0)),
-                                border_radius: BorderRadius::all(CornerRadius::circular(px(3.0))),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgba(0.08, 0.14, 0.22, 0.90)),
-                            uniform_border(row_border),
-                        ))
-                        .observe(
-                            move |_act: On<'_, '_, Activate>,
-                                  mut active_bp: ResMut<'_, ActiveBlueprint>,
-                                  mut ed_state: ResMut<'_, EditorState>| {
-                                active_bp.selected_part_id = Some(pid);
-                                active_bp.dirty = true;
-                                ed_state.lists_dirty = true;
-                            },
-                        )
-                        .with_children(|btn| {
-                            btn.spawn((
-                                Text::new(label),
-                                TextFont::from_font_size(10.5),
-                                TextColor(Color::srgb(0.86, 0.95, 1.0)),
-                                Pickable::IGNORE,
-                            ));
-                        });
+                    .with_children(|header| {
+                        header.spawn((
+                            Text::new(format!("STAGE {stage_number:02}")),
+                            TextFont::from_font_size(11.0),
+                            TextColor(if selected { UI_ACCENT } else { UI_TEXT }),
+                        ));
+                        header.spawn((
+                            Text::new(format!("{part_count} PARTS")),
+                            TextFont::from_font_size(9.5),
+                            TextColor(UI_DIM),
+                        ));
+                    });
 
-                        for (btn_lbl, delta) in [("v", -1_i32), ("^", 1_i32)] {
+                    for (pid, label, spec_id, is_selected) in &items {
+                        card.spawn(Node {
+                            flex_direction: FlexDirection::Row,
+                            align_items: AlignItems::Center,
+                            column_gap: px(4.0),
+                            ..default()
+                        })
+                        .with_children(|row| {
+                            let selected_border = if *is_selected { UI_ACCENT } else { BTN_BORDER };
+                            let spec_for_click = *pid;
                             row.spawn((
                                 Button,
                                 Hovered::default(),
+                                Tooltip(format!("Select {label} in Stage {stage_number}")),
                                 Node {
-                                    width: px(22.0),
-                                    padding: UiRect::axes(px(4.0), px(2.0)),
+                                    flex_grow: 1.0,
+                                    min_width: px(0.0),
+                                    padding: UiRect::axes(px(5.0), px(3.0)),
+                                    column_gap: px(5.0),
                                     align_items: AlignItems::Center,
-                                    justify_content: JustifyContent::Center,
                                     border: UiRect::all(px(1.0)),
-                                    border_radius: BorderRadius::all(CornerRadius::circular(px(
-                                        3.0,
-                                    ))),
+                                    border_radius: BorderRadius::all(CornerRadius::circular(px(3.0))),
                                     ..default()
                                 },
-                                BackgroundColor(Color::srgba(0.08, 0.14, 0.22, 0.90)),
-                                uniform_border(Color::srgba(0.24, 0.52, 0.72, 0.45)),
+                                BackgroundColor(BTN_BG),
+                                uniform_border(selected_border),
                             ))
                             .observe(
                                 move |_act: On<'_, '_, Activate>,
                                       mut active_bp: ResMut<'_, ActiveBlueprint>,
                                       mut ed_state: ResMut<'_, EditorState>| {
-                                    ed_state.record_undo(&active_bp.blueprint);
-                                    shift_part_stage(
-                                        &mut active_bp.blueprint,
-                                        pid,
-                                        delta,
-                                        ed_state.symmetry_2x,
-                                    );
+                                    active_bp.selected_part_id = Some(spec_for_click);
                                     active_bp.dirty = true;
                                     ed_state.lists_dirty = true;
                                 },
                             )
-                            .with_children(|b| {
-                                b.spawn((
-                                    Text::new(btn_lbl),
-                                    TextFont::from_font_size(10.0),
-                                    TextColor(Color::srgb(0.86, 0.95, 1.0)),
+                            .with_children(|button| {
+                                if let Some(preview) = icons.part_previews.get(spec_id) {
+                                    spawn_part_preview(button, preview.clone(), 24.0);
+                                }
+                                button.spawn((
+                                    Text::new(label.clone()),
+                                    TextFont::from_font_size(9.5),
+                                    TextColor(UI_TEXT),
                                     Pickable::IGNORE,
                                 ));
                             });
-                        }
-                    });
-                }
+
+                            for (icon, tooltip, delta) in [
+                                (UiIconKind::ArrowUp, "Move to an earlier stage", -1_i32),
+                                (UiIconKind::ArrowDown, "Move to a later stage", 1_i32),
+                            ] {
+                                let part_id = *pid;
+                                row.spawn((
+                                    Button,
+                                    Hovered::default(),
+                                    Tooltip(tooltip.to_owned()),
+                                    Node {
+                                        width: px(25.0),
+                                        height: px(25.0),
+                                        align_items: AlignItems::Center,
+                                        justify_content: JustifyContent::Center,
+                                        border: UiRect::all(px(1.0)),
+                                        border_radius: BorderRadius::all(CornerRadius::circular(px(3.0))),
+                                        ..default()
+                                    },
+                                    BackgroundColor(BTN_BG),
+                                    uniform_border(BTN_BORDER),
+                                ))
+                                .observe(
+                                    move |_act: On<'_, '_, Activate>,
+                                          mut active_bp: ResMut<'_, ActiveBlueprint>,
+                                          mut ed_state: ResMut<'_, EditorState>| {
+                                        ed_state.record_undo(&active_bp.blueprint);
+                                        shift_part_stage(
+                                            &mut active_bp.blueprint,
+                                            part_id,
+                                            delta,
+                                            ed_state.symmetry_2x,
+                                        );
+                                        active_bp.dirty = true;
+                                        ed_state.lists_dirty = true;
+                                    },
+                                )
+                                .with_children(|button| {
+                                    if let Some(handle) = icons.ui_icons.get(&icon) {
+                                        spawn_ui_icon(button, handle.clone(), 12.0);
+                                    }
+                                });
+                            }
+                        });
+                    }
+                });
             }
         });
     }
@@ -1228,7 +1415,7 @@ fn rebuild_stage_and_craft_lists_if_dirty(
                 col.spawn((
                     Text::new("No saved crafts yet."),
                     TextFont::from_font_size(10.5),
-                    TextColor(Color::srgba(0.7, 0.8, 0.9, 0.8)),
+                    TextColor(UI_DIM),
                 ));
             }
             for entry in entries {
@@ -1251,8 +1438,8 @@ fn rebuild_stage_and_craft_lists_if_dirty(
                             border_radius: BorderRadius::all(CornerRadius::circular(px(3.0))),
                             ..default()
                         },
-                        BackgroundColor(Color::srgba(0.08, 0.14, 0.22, 0.92)),
-                        uniform_border(Color::srgba(0.24, 0.52, 0.72, 0.5)),
+                        BackgroundColor(BTN_BG),
+                        uniform_border(BTN_BORDER),
                     ))
                     .observe(
                         move |_act: On<'_, '_, Activate>,
@@ -1277,7 +1464,7 @@ fn rebuild_stage_and_craft_lists_if_dirty(
                         b.spawn((
                             Text::new(format!("{} ({}p)", entry.name, entry.part_count)),
                             TextFont::from_font_size(10.5),
-                            TextColor(Color::srgb(0.88, 0.96, 1.0)),
+                            TextColor(UI_TEXT),
                             Pickable::IGNORE,
                         ));
                     });
@@ -1324,15 +1511,15 @@ fn rebuild_stage_and_craft_lists_if_dirty(
 const fn button_bg_for_state(pressed: bool, hovered: bool, is_launch: bool) -> BackgroundColor {
     if is_launch {
         match (pressed, hovered) {
-            (true, _) => BackgroundColor(Color::srgba(0.16, 0.64, 0.42, 0.98)),
-            (false, true) => BackgroundColor(Color::srgba(0.13, 0.55, 0.36, 0.98)),
-            (false, false) => BackgroundColor(Color::srgba(0.10, 0.45, 0.30, 0.96)),
+            (true, _) => BackgroundColor(Color::srgba(0.38, 0.22, 0.08, 0.99)),
+            (false, true) => BackgroundColor(Color::srgba(0.20, 0.14, 0.075, 0.98)),
+            (false, false) => BackgroundColor(Color::srgba(0.26, 0.15, 0.055, 0.98)),
         }
     } else {
         match (pressed, hovered) {
-            (true, _) => BackgroundColor(Color::srgba(0.16, 0.38, 0.56, 0.98)),
-            (false, true) => BackgroundColor(Color::srgba(0.12, 0.24, 0.36, 0.95)),
-            (false, false) => BackgroundColor(Color::srgba(0.08, 0.14, 0.22, 0.92)),
+            (true, _) => BackgroundColor(Color::srgba(0.28, 0.18, 0.08, 0.98)),
+            (false, true) => BackgroundColor(Color::srgba(0.10, 0.13, 0.17, 0.98)),
+            (false, false) => BackgroundColor(BTN_BG),
         }
     }
 }
@@ -1597,9 +1784,12 @@ fn handle_editor_canvas_drag_and_drop(
                 )
             };
             let free_target = find_free_target(&active_bp, world_d);
-            let preview_pos = snap
-                .as_ref()
-                .map_or_else(|| snap_to_grid(world_d), |s| s.local_pos);
+            let preview_pos = if active_bp.blueprint.parts.is_empty() {
+                DVec2::ZERO
+            } else {
+                snap.as_ref()
+                    .map_or_else(|| snap_to_grid(world_d), |s| s.local_pos)
+            };
             let preview_rot = snap.as_ref().map_or(0.0, |s| s.local_rot);
             let mirrored = snap
                 .as_ref()
@@ -1618,18 +1808,38 @@ fn handle_editor_canvas_drag_and_drop(
             };
 
             if place_now {
-                if in_canvas && let Some(target) = snap.or(free_target) {
+                if in_canvas && active_bp.blueprint.parts.is_empty() {
                     ed_state.record_undo(&active_bp.blueprint);
-                    let new_id = attach_with_optional_symmetry(
-                        &mut active_bp.blueprint,
-                        &ctx.catalog,
-                        &target,
-                        &spec_id,
-                        ed_state.symmetry_2x,
-                    );
+                    let new_id = active_bp.blueprint.add_root(spec_id.clone(), 0);
                     active_bp.selected_part_id = Some(new_id);
                     active_bp.dirty = true;
-                    ed_state.status_note = format!("Placed {spec_id}.");
+                    ed_state.status_note = format!("Placed {spec_id} on the centerline.");
+                } else if in_canvas
+                    && let Some(target) = snap.or(free_target)
+                    && let Some(spec) = ctx.catalog.sim_catalog.get(&spec_id)
+                {
+                    if position_fits_blueprint(
+                        spec,
+                        target.local_pos,
+                        target.local_rot,
+                        ed_state.blueprint_width_m,
+                        ed_state.blueprint_height_m,
+                    ) {
+                        ed_state.record_undo(&active_bp.blueprint);
+                        let new_id = attach_with_optional_symmetry(
+                            &mut active_bp.blueprint,
+                            &ctx.catalog,
+                            &target,
+                            &spec_id,
+                            ed_state.symmetry_2x,
+                        );
+                        active_bp.selected_part_id = Some(new_id);
+                        active_bp.dirty = true;
+                        ed_state.status_note = format!("Placed {spec_id}.");
+                    } else {
+                        ed_state.status_note =
+                            String::from("Part dropped outside the blueprint boundary.");
+                    }
                 }
                 ed_state.drag = if carrying && shift {
                     DragPhase::Carrying { spec_id }
@@ -1674,6 +1884,8 @@ fn handle_editor_canvas_drag_and_drop(
                     .iter()
                     .find(|p| p.instance_id == part_id)
                     .is_some_and(|p| p.parent_id.is_none());
+                let move_attached =
+                    is_root || alt_clone || (ed_state.move_attached_parts && !ctrl_single);
                 ed_state.record_undo(&active_bp.blueprint);
                 let active_id = if alt_clone && !is_root {
                     if let Some(cloned_id) = active_bp
@@ -1687,7 +1899,7 @@ fn handle_editor_canvas_drag_and_drop(
                         part_id
                     }
                 } else {
-                    if ctrl_single && !is_root {
+                    if !move_attached && !is_root {
                         active_bp.blueprint.reparent_children_to_parent(part_id);
                     }
                     part_id
@@ -1696,6 +1908,7 @@ fn handle_editor_canvas_drag_and_drop(
                     part_id: active_id,
                     last_world: start_world,
                     is_root,
+                    move_attached,
                 };
             }
         }
@@ -1703,6 +1916,7 @@ fn handle_editor_canvas_drag_and_drop(
             part_id,
             last_world,
             is_root,
+            move_attached,
         } => {
             let delta = world_d - last_world;
             if delta.length_squared() > 1.0e-8 {
@@ -1773,6 +1987,23 @@ fn handle_editor_canvas_drag_and_drop(
                     active_bp.dirty = true;
                     ed_state.status_note = String::from("Placed moved part on grid.");
                 }
+                let removed = prune_parts_outside_bounds(
+                    &mut active_bp.blueprint,
+                    &ctx.catalog,
+                    ed_state.blueprint_width_m,
+                    ed_state.blueprint_height_m,
+                );
+                if removed > 0 {
+                    active_bp.selected_part_id = active_bp
+                        .blueprint
+                        .parts
+                        .first()
+                        .map(|part| part.instance_id);
+                    ed_state.status_note =
+                        format!("Blueprint boundary removed {removed} part(s). Undo to restore.");
+                }
+                active_bp.dirty = true;
+                ed_state.lists_dirty = true;
                 ed_state.drag = DragPhase::Idle;
                 ed_state.snap_preview = None;
             } else {
@@ -1780,6 +2011,7 @@ fn handle_editor_canvas_drag_and_drop(
                     part_id,
                     last_world: world_d,
                     is_root,
+                    move_attached,
                 };
             }
         }
@@ -2232,6 +2464,118 @@ fn shift_part_stage(bp: &mut VesselBlueprint, part_id: u64, delta: i32, symmetry
             }
         }
     }
+    let order = bp
+        .parts
+        .iter()
+        .map(|part| part.stage)
+        .collect::<std::collections::BTreeSet<_>>();
+    let normalized = order
+        .into_iter()
+        .enumerate()
+        .map(|(index, stage)| (stage, index as u32))
+        .collect::<BTreeMap<_, _>>();
+    for part in &mut bp.parts {
+        if let Some(stage) = normalized.get(&part.stage) {
+            part.stage = *stage;
+        }
+    }
+}
+
+fn adjust_blueprint_size(
+    active_bp: &mut ActiveBlueprint,
+    ed_state: &mut EditorState,
+    catalog: &LivePartCatalog,
+    width_delta: f64,
+    height_delta: f64,
+) {
+    let width = (ed_state.blueprint_width_m + width_delta)
+        .clamp(MIN_BLUEPRINT_SIZE_M, MAX_BLUEPRINT_SIZE_M);
+    let height = (ed_state.blueprint_height_m + height_delta)
+        .clamp(MIN_BLUEPRINT_SIZE_M, MAX_BLUEPRINT_SIZE_M);
+    if width == ed_state.blueprint_width_m && height == ed_state.blueprint_height_m {
+        return;
+    }
+
+    ed_state.blueprint_width_m = width;
+    ed_state.blueprint_height_m = height;
+    let previous = active_bp.blueprint.clone();
+    let removed = prune_parts_outside_bounds(&mut active_bp.blueprint, catalog, width, height);
+    if removed > 0 {
+        ed_state.record_undo(&previous);
+        active_bp.selected_part_id = active_bp
+            .blueprint
+            .parts
+            .first()
+            .map(|part| part.instance_id);
+        active_bp.dirty = true;
+        ed_state.lists_dirty = true;
+        ed_state.status_note = format!(
+            "Blueprint resized. Removed {removed} part(s) outside the new boundary. Undo to restore."
+        );
+    } else {
+        ed_state.status_note = format!("Blueprint boundary: {width:.0} x {height:.0} m.");
+    }
+}
+
+fn prune_parts_outside_bounds(
+    blueprint: &mut VesselBlueprint,
+    catalog: &LivePartCatalog,
+    width: f64,
+    height: f64,
+) -> usize {
+    let outside = blueprint
+        .parts
+        .iter()
+        .filter(|part| !part_fits_blueprint(part, catalog, width, height))
+        .map(|part| (part.instance_id, part.parent_id.is_none()))
+        .collect::<Vec<_>>();
+    if outside.is_empty() {
+        return 0;
+    }
+
+    let before = blueprint.parts.len();
+    if outside.iter().any(|(_, is_root)| *is_root) {
+        blueprint.parts.clear();
+        return before;
+    }
+
+    for (part_id, _) in outside {
+        if blueprint
+            .parts
+            .iter()
+            .any(|part| part.instance_id == part_id)
+        {
+            blueprint.reparent_children_to_parent(part_id);
+            blueprint.remove_subtree(part_id);
+        }
+    }
+    before - blueprint.parts.len()
+}
+
+fn part_fits_blueprint(
+    part: &PlacedPart,
+    catalog: &LivePartCatalog,
+    width: f64,
+    height: f64,
+) -> bool {
+    let Some(spec) = catalog.sim_catalog.get(&part.spec_id) else {
+        return true;
+    };
+    position_fits_blueprint(spec, part.local_pos, part.local_rot, width, height)
+}
+
+fn position_fits_blueprint(
+    spec: &PartSpec,
+    position: DVec2,
+    rotation: f64,
+    width: f64,
+    height: f64,
+) -> bool {
+    let half = spec.shape.contact_half_extent();
+    let (sin, cos) = rotation.sin_cos();
+    let extent_x = half.x * cos.abs() + half.y * sin.abs();
+    let extent_y = half.y * cos.abs() + half.x * sin.abs();
+    position.x.abs() + extent_x <= width * 0.5 && position.y.abs() + extent_y <= height * 0.5
 }
 
 #[allow(clippy::too_many_lines)]
@@ -2268,10 +2612,38 @@ fn apply_editor_action(
         AttachAction::ToggleSymmetry => {
             ed_state.symmetry_2x = !ed_state.symmetry_2x;
             ed_state.status_note = if ed_state.symmetry_2x {
-                String::from("2x radial symmetry enabled.")
+                String::from("2x radial symmetry enabled around the highlighted centerline part.")
             } else {
                 String::from("1x single placement mode.")
             };
+        }
+        AttachAction::ToggleCanvasTheme => {
+            ed_state.light_blueprint = !ed_state.light_blueprint;
+            ed_state.status_note = if ed_state.light_blueprint {
+                String::from("Light blueprint canvas enabled.")
+            } else {
+                String::from("Dark blueprint canvas enabled.")
+            };
+        }
+        AttachAction::ToggleAttachedMovement => {
+            ed_state.move_attached_parts = !ed_state.move_attached_parts;
+            ed_state.status_note = if ed_state.move_attached_parts {
+                String::from("Dragging a part will move its attached parts.")
+            } else {
+                String::from("Dragging a part moves only that part.")
+            };
+        }
+        AttachAction::NarrowBlueprint => {
+            adjust_blueprint_size(active_bp, ed_state, catalog, -BLUEPRINT_SIZE_STEP_M, 0.0)
+        }
+        AttachAction::WidenBlueprint => {
+            adjust_blueprint_size(active_bp, ed_state, catalog, BLUEPRINT_SIZE_STEP_M, 0.0)
+        }
+        AttachAction::ShortenBlueprint => {
+            adjust_blueprint_size(active_bp, ed_state, catalog, 0.0, -BLUEPRINT_SIZE_STEP_M)
+        }
+        AttachAction::LengthenBlueprint => {
+            adjust_blueprint_size(active_bp, ed_state, catalog, 0.0, BLUEPRINT_SIZE_STEP_M)
         }
         AttachAction::RotateLeft => {
             if let Some(sel) = active_bp.selected_part_id {
@@ -2734,38 +3106,82 @@ fn draw_editor_gizmos(
     mut gizmos: Gizmos<'_, '_>,
 ) {
     let analysis = analyze_blueprint(&active_bp.blueprint, &catalog.sim_catalog);
+    let half_width = ed_state.blueprint_width_m as f32 * 0.5;
+    let half_height = ed_state.blueprint_height_m as f32 * 0.5;
 
-    // Outline the part under the cursor so hovering gives instant feedback before clicking.
-    if matches!(ed_state.drag, DragPhase::Idle)
-        && let Some(hid) = ed_state.hover_part
-        && let Some(part) = active_bp
-            .blueprint
-            .parts
-            .iter()
-            .find(|p| p.instance_id == hid)
-        && let Some(spec) = catalog.sim_catalog.get(&part.spec_id)
-    {
-        let color = if active_bp.selected_part_id == Some(hid) {
-            BORDER_ON
-        } else {
-            Color::srgba(0.70, 0.90, 1.0, 0.9)
-        };
-        draw_part_outline(&mut gizmos, part, spec.shape.contact_half_extent(), color);
+    for part in &active_bp.blueprint.parts {
+        let is_selected = active_bp.selected_part_id == Some(part.instance_id);
+        let is_hovered = matches!(ed_state.drag, DragPhase::Idle)
+            && ed_state.hover_part == Some(part.instance_id);
+        let is_centerline_anchor = part.parent_id.is_none() && part.local_pos.x.abs() < 0.08;
+        if (is_selected || is_hovered || is_centerline_anchor)
+            && let Some(spec) = catalog.sim_catalog.get(&part.spec_id)
+        {
+            let color = if is_selected || is_centerline_anchor {
+                UI_ACCENT
+            } else {
+                Color::srgba(1.0, 0.78, 0.50, 0.78)
+            };
+            draw_part_outline(&mut gizmos, part, spec.shape.contact_half_extent(), color);
+        }
     }
 
-    let grid_col = Color::srgba(0.14, 0.30, 0.44, 0.24);
-    for ix in -16..=16 {
-        let p = ix as f32;
-        gizmos.line_2d(Vec2::new(p, -24.0), Vec2::new(p, 24.0), grid_col);
+    let grid_col = if ed_state.light_blueprint {
+        Color::srgba(0.12, 0.22, 0.29, 0.16)
+    } else {
+        Color::srgba(0.50, 0.68, 0.80, 0.17)
+    };
+    let grid_step = (ed_state.blueprint_width_m.max(ed_state.blueprint_height_m) / 48.0)
+        .ceil()
+        .max(1.0) as f32;
+    let x_steps = (half_width / grid_step).floor() as i32;
+    let y_steps = (half_height / grid_step).floor() as i32;
+    for ix in -x_steps..=x_steps {
+        let x = ix as f32 * grid_step;
+        gizmos.line_2d(
+            Vec2::new(x, -half_height),
+            Vec2::new(x, half_height),
+            grid_col,
+        );
     }
-    for iy in -24..=24 {
-        let p = iy as f32;
-        gizmos.line_2d(Vec2::new(-16.0, p), Vec2::new(16.0, p), grid_col);
+    for iy in -y_steps..=y_steps {
+        let y = iy as f32 * grid_step;
+        gizmos.line_2d(
+            Vec2::new(-half_width, y),
+            Vec2::new(half_width, y),
+            grid_col,
+        );
     }
+    let bound_color = Color::srgba(1.0, 0.68, 0.26, 0.92);
+    gizmos.line_2d(
+        Vec2::new(-half_width, -half_height),
+        Vec2::new(half_width, -half_height),
+        bound_color,
+    );
+    gizmos.line_2d(
+        Vec2::new(half_width, -half_height),
+        Vec2::new(half_width, half_height),
+        bound_color,
+    );
+    gizmos.line_2d(
+        Vec2::new(half_width, half_height),
+        Vec2::new(-half_width, half_height),
+        bound_color,
+    );
+    gizmos.line_2d(
+        Vec2::new(-half_width, half_height),
+        Vec2::new(-half_width, -half_height),
+        bound_color,
+    );
+    gizmos.line_2d(
+        Vec2::new(0.0, -half_height),
+        Vec2::new(0.0, half_height),
+        Color::srgba(1.0, 0.68, 0.26, 0.30),
+    );
 
     // Show available attach-node anchors while dragging a part
     if !matches!(ed_state.drag, DragPhase::Idle) {
-        let node_col = Color::srgba(0.28, 0.90, 1.0, 0.55);
+        let node_col = Color::srgba(1.0, 0.68, 0.26, 0.55);
         for part in &active_bp.blueprint.parts {
             if let Some(spec) = catalog.sim_catalog.get(&part.spec_id) {
                 let p = Vec2::new(part.local_pos.x as f32, part.local_pos.y as f32);
@@ -2843,9 +3259,10 @@ fn editor_hint(
             "Dropping {} | Release on a glowing node to snap, or anywhere to place freely",
             name_of(spec_id)
         ),
-        DragPhase::DraggingExisting { .. } => {
-            String::from("Moving | Release on a node to snap | Hold Shift to bypass snapping")
-        }
+        DragPhase::DraggingExisting { move_attached, .. } => format!(
+            "Moving {} | Release on a node to snap | Drop outside boundary to remove",
+            if *move_attached { "assembly" } else { "part" }
+        ),
         DragPhase::PendingPalette { .. }
         | DragPhase::PendingExisting { .. }
         | DragPhase::PanningCanvas { .. } => ed_state.status_note.clone(),
@@ -2858,7 +3275,7 @@ fn editor_hint(
                     .find(|p| p.instance_id == id)
             {
                 format!(
-                    "{} | Click: select | Drag: move | Ctrl+Drag: one part | Alt+Drag: clone | Right-click: delete",
+                    "{} | Click: select | Drag: move | Alt+drag: clone | Right-click: delete",
                     name_of(&part.spec_id)
                 )
             } else if active_bp.selected_part_id.is_some() {
@@ -2902,19 +3319,19 @@ fn update_editor_readouts_and_highlights(
             _ => false,
         };
         *border = if in_hand {
-            uniform_border(BORDER_ON)
+            uniform_border(UI_ACCENT)
         } else if pbtn.0 == active_bp.active_palette_spec {
-            uniform_border(Color::srgba(0.28, 0.92, 1.0, 0.96))
+            uniform_border(UI_ACCENT)
         } else {
-            uniform_border(Color::srgba(0.24, 0.52, 0.72, 0.45))
+            uniform_border(BTN_BORDER)
         };
     }
 
     for (tbtn, mut border) in &mut queries.tab_q {
         *border = if tbtn.0 == ed_state.selected_category {
-            uniform_border(Color::srgba(0.28, 0.96, 0.62, 0.95))
+            uniform_border(UI_ACCENT)
         } else {
-            uniform_border(Color::srgba(0.24, 0.52, 0.72, 0.45))
+            uniform_border(BTN_BORDER)
         };
     }
 
@@ -2922,8 +3339,10 @@ fn update_editor_readouts_and_highlights(
         let on = match toggle.0 {
             ToggleKind::Symmetry => ed_state.symmetry_2x,
             ToggleKind::Snap => ed_state.snap_nodes,
+            ToggleKind::CanvasTheme => ed_state.light_blueprint,
+            ToggleKind::MoveAttached => ed_state.move_attached_parts,
         };
-        *border = uniform_border(if on { BORDER_ON } else { BTN_BORDER });
+        *border = uniform_border(if on { UI_ACCENT } else { BTN_BORDER });
     }
 
     let analysis = analyze_blueprint(&active_bp.blueprint, &catalog.sim_catalog);
@@ -2931,9 +3350,14 @@ fn update_editor_readouts_and_highlights(
         let new_text = match tag {
             EditorText::Readout => format_analysis_text(&active_bp, &catalog, &ed_state, &analysis),
             EditorText::SymStatus => format!(
-                "Symmetry {} [X] | Node snap {} [S]",
+                "Symmetry {} [X] | Node snap {} [S] | Move attached {}",
                 if ed_state.symmetry_2x { "2x" } else { "1x" },
-                if ed_state.snap_nodes { "ON" } else { "OFF" }
+                if ed_state.snap_nodes { "ON" } else { "OFF" },
+                if ed_state.move_attached_parts {
+                    "ON"
+                } else {
+                    "OFF"
+                }
             ),
             EditorText::CraftName => format!(
                 "{}{}",
@@ -2957,6 +3381,20 @@ fn update_editor_readouts_and_highlights(
                     |s| format!("IN HAND: {}", part_summary(s)),
                 ),
             EditorText::Hint => editor_hint(&active_bp, &catalog, &ed_state),
+            EditorText::BlueprintBounds => format!(
+                "BLUEPRINT {:.0} x {:.0} m",
+                ed_state.blueprint_width_m, ed_state.blueprint_height_m
+            ),
+            EditorText::CanvasTheme => String::from(if ed_state.light_blueprint {
+                "Dark canvas"
+            } else {
+                "Light canvas"
+            }),
+            EditorText::AttachedMovement => String::from(if ed_state.move_attached_parts {
+                "Move attached ON"
+            } else {
+                "Move attached OFF"
+            }),
         };
         if text.0 != new_text {
             text.0 = new_text;
@@ -3060,6 +3498,7 @@ impl Plugin for EditorPlugin {
                     rebuild_stage_and_craft_lists_if_dirty,
                     style_buttons_on_change,
                     style_buttons_on_release,
+                    sync_editor_canvas_theme,
                     handle_craft_rename_typing,
                     handle_palette_press_for_drag,
                     handle_editor_canvas_drag_and_drop,
@@ -3076,3 +3515,114 @@ impl Plugin for EditorPlugin {
 }
 
 // ---------- EXPORTS
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn out_of_bounds_removal_keeps_in_bounds_descendants() {
+        let catalog = LivePartCatalog::default();
+        let mut blueprint = VesselBlueprint::new("Bounds test");
+        let root = blueprint.add_root("command_pod", 0);
+        let outside = blueprint.attach_child(
+            root,
+            "tank_small",
+            AttachKind::RadialRight,
+            DVec2::new(12.0, 0.0),
+            0.0,
+            0,
+        );
+        let inside = blueprint.attach_child(
+            outside,
+            "probe_core",
+            AttachKind::StackTop,
+            DVec2::ZERO,
+            0.0,
+            0,
+        );
+
+        assert_eq!(
+            prune_parts_outside_bounds(&mut blueprint, &catalog, 16.0, 16.0),
+            1
+        );
+        assert_eq!(blueprint.parts.len(), 2);
+        assert_eq!(
+            blueprint
+                .parts
+                .iter()
+                .find(|part| part.instance_id == inside)
+                .and_then(|part| part.parent_id),
+            Some(root)
+        );
+    }
+
+    #[test]
+    fn centerline_radial_symmetry_places_a_mirrored_pair() {
+        let catalog = LivePartCatalog::default();
+        let mut blueprint = VesselBlueprint::new("Symmetry test");
+        let root = blueprint.add_root("command_pod", 0);
+        let target = SnapTarget {
+            parent_id: root,
+            attach_kind: AttachKind::RadialLeft,
+            local_pos: DVec2::new(-1.0, 0.0),
+            local_rot: 0.0,
+            stage: 0,
+        };
+
+        let placed =
+            attach_with_optional_symmetry(&mut blueprint, &catalog, &target, "tank_small", true);
+
+        let twin_id = blueprint.find_mirror_twin(placed);
+        assert!(twin_id.is_some());
+        assert_eq!(blueprint.parts.len(), 3);
+        assert_eq!(
+            blueprint
+                .parts
+                .iter()
+                .find(|part| Some(part.instance_id) == twin_id)
+                .map(|part| part.local_pos.x),
+            Some(1.0)
+        );
+    }
+
+    #[test]
+    fn stage_changes_keep_symmetric_parts_together_and_compact_order() {
+        let catalog = LivePartCatalog::default();
+        let mut blueprint = VesselBlueprint::new("Stage test");
+        let root = blueprint.add_root("command_pod", 0);
+        let target = SnapTarget {
+            parent_id: root,
+            attach_kind: AttachKind::RadialLeft,
+            local_pos: DVec2::new(-1.0, 0.0),
+            local_rot: 0.0,
+            stage: 0,
+        };
+        let placed =
+            attach_with_optional_symmetry(&mut blueprint, &catalog, &target, "tank_small", true);
+        let twin = blueprint.find_mirror_twin(placed).unwrap();
+        for part in &mut blueprint.parts {
+            if part.instance_id == placed || part.instance_id == twin {
+                part.stage = 4;
+            }
+        }
+
+        shift_part_stage(&mut blueprint, placed, 1, true);
+
+        assert_eq!(
+            blueprint
+                .parts
+                .iter()
+                .find(|part| part.instance_id == root)
+                .map(|part| part.stage),
+            Some(0)
+        );
+        assert!(
+            blueprint
+                .parts
+                .iter()
+                .filter(|part| part.instance_id == placed || part.instance_id == twin)
+                .all(|part| part.stage == 1)
+        );
+    }
+}

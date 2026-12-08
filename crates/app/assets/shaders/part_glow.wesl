@@ -187,7 +187,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let rim = smoothstep(0.84, 0.99, max(abs(nx), edge_y));
     let pulse = 0.75 + 0.25 * sin(u.flags.w * 5.0);
     let highlight = clamp(u.flags.y, 0.0, 1.0);
-    rgb += u.accent_color.rgb * rim * highlight * 1.9 * pulse;
+    rgb += vec3<f32>(1.0, 0.68, 0.26) * rim * highlight * 1.9 * pulse;
 
     // Flight Reentry Incandescent Heating (u.thermal.x)
     let heat = clamp(u.thermal.x, 0.0, 1.0);

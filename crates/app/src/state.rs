@@ -43,6 +43,7 @@ pub enum GameMode {
 pub struct AppSettings {
     pub borderless_fullscreen: bool,
     pub show_tutorial: bool,
+    pub show_on_screen_controls: bool,
 }
 
 impl Default for AppSettings {
@@ -50,6 +51,7 @@ impl Default for AppSettings {
         Self {
             borderless_fullscreen: false,
             show_tutorial: true,
+            show_on_screen_controls: true,
         }
     }
 }

@@ -236,19 +236,55 @@ pub fn load_quicksave_slot(slot: u8) -> Result<(SimWorld, ManeuverPlan), String>
     Ok((world, plan))
 }
 
-pub fn save_settings(borderless_fullscreen: bool, show_tutorial: bool) -> Result<(), String> {
+pub fn quicksave_exists() -> Result<bool, String> {
+    let path = save_directory()?.join(QUICKSAVE_FILE);
+    is_regular_file(&path)
+}
+
+pub fn quicksave_slot_exists(slot: u8) -> Result<bool, String> {
+    if !(1..=3).contains(&slot) {
+        return Err(String::from("save slot must be between 1 and 3"));
+    }
+    let path = save_directory()?.join(format!("slot_{slot}.kyw"));
+    is_regular_file(&path)
+}
+
+fn is_regular_file(path: &Path) -> Result<bool, String> {
+    match fs::metadata(path) {
+        Ok(metadata) => Ok(metadata.is_file()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(format!(
+            "failed to inspect save file {}: {err}",
+            path.display()
+        )),
+    }
+}
+
+pub fn save_settings(
+    borderless_fullscreen: bool,
+    show_tutorial: bool,
+    show_on_screen_controls: bool,
+) -> Result<(), String> {
     let dir = save_directory()?;
-    let text =
-        format!("borderless_fullscreen={borderless_fullscreen}\nshow_tutorial={show_tutorial}\n");
+    let text = format!(
+        "borderless_fullscreen={borderless_fullscreen}\n\
+         show_tutorial={show_tutorial}\n\
+         show_on_screen_controls={show_on_screen_controls}\n"
+    );
     fs::write(dir.join(SETTINGS_FILE), text).map_err(|e| format!("failed to write settings: {e}"))
 }
 
-pub fn load_settings() -> Result<(bool, bool), String> {
+pub fn load_settings() -> Result<(bool, bool, bool), String> {
     let dir = save_directory()?;
-    let text =
-        fs::read_to_string(dir.join(SETTINGS_FILE)).map_err(|e| format!("no settings: {e}"))?;
+    let path = dir.join(SETTINGS_FILE);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok((false, true, true)),
+        Err(err) => return Err(format!("failed to read settings {}: {err}", path.display())),
+    };
     let mut fullscreen = false;
     let mut tutorial = true;
+    let mut show_on_screen_controls = true;
     for line in text.lines() {
         if let Some((key, value)) = line.split_once('=')
             && let Ok(enabled) = value.parse::<bool>()
@@ -256,11 +292,38 @@ pub fn load_settings() -> Result<(bool, bool), String> {
             match key {
                 "borderless_fullscreen" => fullscreen = enabled,
                 "show_tutorial" => tutorial = enabled,
+                "show_on_screen_controls" => show_on_screen_controls = enabled,
                 _ => {}
             }
         }
     }
-    Ok((fullscreen, tutorial))
+    Ok((fullscreen, tutorial, show_on_screen_controls))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn save_file_check_distinguishes_missing_and_present_files() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock should be after the Unix epoch")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "kepler-yard-save-check-{}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir(&dir).expect("temporary directory should be created");
+
+        let path = dir.join("slot_1.kyw");
+        assert_eq!(is_regular_file(&path), Ok(false));
+        fs::write(&path, b"saved").expect("temporary save should be written");
+        assert_eq!(is_regular_file(&path), Ok(true));
+
+        fs::remove_dir_all(dir).expect("temporary directory should be removed");
+    }
 }
 
 // ---------- EXPORTS

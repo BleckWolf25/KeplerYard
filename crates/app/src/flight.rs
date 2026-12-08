@@ -25,10 +25,11 @@ use crate::flight_fx::{
     update_environment_and_particles,
 };
 use crate::flight_hud::{
-    FlightMapBadge, FlightMissionFeedbackText, HudSyncQueries, draw_navball_gizmo,
-    spawn_flight_hud_ui, style_flight_buttons_on_change, style_flight_buttons_on_release,
-    update_flight_hud_and_badges,
+    FlightMapBadge, FlightMissionFeedbackText, HudSyncQueries, MissionChecklistState,
+    draw_navball_gizmo, spawn_flight_hud_ui, style_flight_buttons_on_change,
+    style_flight_buttons_on_release, update_flight_hud_and_badges, update_mission_checklist,
 };
+use crate::part_icons::PartIconRegistry;
 use crate::procedural_mesh::{
     build_deployed_chute_mesh, build_part_mesh, build_plume_quad, build_reentry_quad,
 };
@@ -42,6 +43,7 @@ use crate::state::{
 };
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use bevy::ui::Pressed;
 use kepler_core::{
     ApsisKind, DVec2, ManeuverPlan, PartKind, PredictionOptions, SasMode, SimWorld,
     TrajectoryPrediction, TransferPlanEstimate, Vessel, VesselId, body::dominant_body,
@@ -72,6 +74,8 @@ pub struct FlightSimState {
     pub pause_menu_open: bool,
     pub recovered_summary: bool,
     pub show_controls_help: bool,
+    pub show_telemetry_details: bool,
+    pub show_on_screen_controls: bool,
     pub request_revert_pad: bool,
     pub needs_visual_rebuild: bool,
     pub max_altitude_m: f64,
@@ -276,6 +280,11 @@ type BadgeQuery<'w, 's> = Query<
         Without<crate::flight_hud::FlightControlsText>,
         Without<crate::flight_hud::RecoverButtonMarker>,
         Without<FlightMissionFeedbackText>,
+        Without<crate::flight_hud::FlightMissionFeedbackLabel>,
+        Without<crate::flight_hud::FlightSimBarText>,
+        Without<crate::flight_hud::OnScreenControls>,
+        Without<crate::flight_hud::RcsPad>,
+        Without<crate::flight_hud::FuelGaugeFill>,
     ),
 >;
 
@@ -340,16 +349,19 @@ fn enter_flight(
     mut commands: Commands<'_, '_>,
     active_bp: Res<'_, ActiveBlueprint>,
     catalog: Res<'_, LivePartCatalog>,
+    icons: Res<'_, PartIconRegistry>,
     launch_system: Res<'_, ActiveLaunchSystem>,
     settings: Res<'_, AppSettings>,
     pending: Option<Res<'_, PendingFlightLoad>>,
     mut clock: ResMut<'_, FlightClock>,
     mut origin: ResMut<'_, FloatingOrigin>,
+    mut checklist: ResMut<'_, MissionChecklistState>,
     mut assets: FlightAssets<'_>,
 ) {
     clock.warp_index = 0;
     clock.paused = false;
     clock.physical_capped = true;
+    *checklist = MissionChecklistState::default();
 
     let (world, pending_maneuver) = pending.map_or_else(
         || {
@@ -383,7 +395,7 @@ fn enter_flight(
     for vessel in &world.vessels {
         spawn_vessel_visuals(&mut commands, vessel, &catalog, *origin, &mut assets);
     }
-    spawn_flight_hud_ui(&mut commands);
+    spawn_flight_hud_ui(&mut commands, &icons, settings.show_tutorial);
 
     let pred = world.active_vessel_id.map_or_default(|id| {
         world.predict_trajectory_with_plan(id, PredictionOptions::default(), None)
@@ -402,6 +414,8 @@ fn enter_flight(
         pause_menu_open: false,
         recovered_summary: false,
         show_controls_help: false,
+        show_telemetry_details: false,
+        show_on_screen_controls: settings.show_on_screen_controls,
         request_revert_pad: false,
         needs_visual_rebuild: false,
         max_altitude_m: 0.0,
@@ -630,6 +644,9 @@ fn step_flight_controls_and_physics(
     mut ctx: FlightStepContext<'_>,
     mut flight: ResMut<'_, FlightSimState>,
     mut part_mats: ResMut<'_, Assets<PartMaterial>>,
+    mut settings: ResMut<'_, AppSettings>,
+    rcs_button_q: Query<'_, '_, (&crate::flight_hud::RcsTranslationButton, Has<Pressed>)>,
+    steer_button_q: Query<'_, '_, (&crate::flight_hud::SteerButton, Has<Pressed>)>,
 ) {
     let time = &ctx.time;
     let keys = &ctx.keys;
@@ -681,6 +698,17 @@ fn step_flight_controls_and_physics(
     }
     if keys.just_pressed(KeyCode::Slash) {
         flight.show_controls_help = !flight.show_controls_help;
+    }
+    if keys.just_pressed(KeyCode::F2) {
+        flight.show_on_screen_controls = !flight.show_on_screen_controls;
+        settings.show_on_screen_controls = flight.show_on_screen_controls;
+        if let Err(err) = crate::save_io::save_settings(
+            settings.borderless_fullscreen,
+            settings.show_tutorial,
+            settings.show_on_screen_controls,
+        ) {
+            warn!("Could not save on-screen control preference: {err}");
+        }
     }
 
     if flight.pause_menu_open || flight.recovered_summary {
@@ -757,33 +785,7 @@ fn step_flight_controls_and_physics(
     }
 
     if keys.just_pressed(KeyCode::KeyG) {
-        let safety = flight.world.active_vessel().and_then(|active| {
-            flight.world.bodies.iter().find_map(|body| {
-                let altitude_m = active.pos.distance(body.pos) - body.radius_m;
-                let atmosphere = body.atmosphere?;
-                let density = atmosphere.density_at(altitude_m);
-                let rel_vel = active.vel - body.vel;
-                let outward = (active.pos - body.pos).normalize_or_zero().dot(rel_vel);
-                (density > 0.01).then_some((altitude_m, rel_vel.length(), outward))
-            })
-        });
-        if let Some((altitude_m, speed_m_s, outward_m_s)) = safety
-            && altitude_m <= 5_500.0
-            && speed_m_s <= 320.0
-            && outward_m_s < 0.0
-        {
-            if let Some(active) = flight.world.active_vessel_mut() {
-                let armed = active.arm_all_parachutes();
-                if armed > 0 {
-                    flight.status_banner =
-                        format!("Armed {armed} parachute(s) (< 5.5 km & 320 m/s).");
-                }
-            }
-        } else {
-            flight.status_banner = String::from(
-                "Chutes require dense atmosphere, descending flight, < 5.5 km, and < 320 m/s.",
-            );
-        }
+        crate::flight_hud::arm_parachutes_for_descent(&mut flight);
     }
 
     if keys.just_pressed(KeyCode::KeyM)
@@ -894,6 +896,16 @@ fn step_flight_controls_and_physics(
     if keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight) {
         steer -= 1.0;
     }
+    for (button, pressed) in &steer_button_q {
+        if pressed {
+            steer += button.0;
+        }
+    }
+    steer = steer.clamp(-1.0, 1.0);
+    if steer != 0.0 && flight.sas_enabled {
+        flight.sas_enabled = false;
+        flight.status_banner = String::from("Manual steering; SAS released.");
+    }
 
     let mut rcs_trans = DVec2::ZERO;
     if keys.pressed(KeyCode::KeyH) {
@@ -908,6 +920,12 @@ fn step_flight_controls_and_physics(
     if keys.pressed(KeyCode::KeyE) {
         rcs_trans.x += 1.0;
     }
+    for (button, pressed) in &rcs_button_q {
+        if pressed {
+            rcs_trans += button.0;
+        }
+    }
+    rcs_trans = rcs_trans.normalize_or_zero();
 
     let stage_clicked = flight.stage_requested;
     flight.stage_requested = false;
@@ -1481,12 +1499,19 @@ fn draw_polyline_and_markers(
             ApsisKind::ClosestApproach => Color::srgb(0.95, 0.45, 0.98),
         };
         gizmos.circle_2d(p, marker_radius, color);
+        if m.kind == ApsisKind::Impact {
+            let crosshair = (marker_radius * 1.8).max(3.0);
+            gizmos.circle_2d(p, crosshair, color);
+            gizmos.line_2d(p - Vec2::X * crosshair, p + Vec2::X * crosshair, color);
+            gizmos.line_2d(p - Vec2::Y * crosshair, p + Vec2::Y * crosshair, color);
+        }
     }
 }
 
 impl Plugin for FlightPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(OnEnter(GameMode::Flight), enter_flight)
+        app.init_resource::<MissionChecklistState>()
+            .add_systems(OnEnter(GameMode::Flight), enter_flight)
             .add_systems(OnExit(GameMode::Flight), (exit_flight, cleanup_fx_entities))
             .add_systems(
                 Update,
@@ -1496,6 +1521,7 @@ impl Plugin for FlightPlugin {
                     step_flight_controls_and_physics,
                     sync_or_rebuild_vessel_visuals,
                     sync_flight_visuals_and_hud,
+                    update_mission_checklist,
                     crate::flight_hud::sync_throttle_slider,
                     update_environment_and_particles,
                 )

@@ -20,11 +20,12 @@
 
 use crate::camera::CameraZoomState;
 use crate::flight::{FlightEntity, FlightSimState};
+use crate::part_icons::{PartIconRegistry, UiIconKind};
 use crate::state::{
     CameraFocusState, CameraFocusTarget, FlightClock, FloatingOrigin, GameMode, uniform_border,
     world_to_render_vec2,
 };
-use crate::ui_kit::{BTN_BORDER, Tooltip};
+use crate::ui_kit::{BTN_BG, BTN_BORDER, Tooltip, UI_ACCENT, UI_DIM, UI_OK, UI_TEXT};
 use bevy::ecs::system::SystemParam;
 use bevy::picking::Pickable;
 use bevy::picking::hover::Hovered;
@@ -46,6 +47,237 @@ pub struct FlightHudText;
 
 #[derive(Component)]
 pub struct FlightMissionFeedbackText;
+
+#[derive(Component)]
+pub(crate) struct FlightMissionFeedbackLabel;
+
+#[derive(Component)]
+pub struct MissionChecklistPanel;
+
+#[derive(Resource, Default)]
+pub struct MissionChecklistState {
+    completed: [bool; MissionGoal::ALL.len()],
+}
+
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub struct MissionChecklistIcon(MissionGoal);
+
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub struct MissionChecklistText(MissionGoal);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MissionGoal {
+    Launch,
+    Orbit,
+    Transfer,
+    MoonOrbit,
+    Recover,
+}
+
+impl MissionGoal {
+    const ALL: [Self; 5] = [
+        Self::Launch,
+        Self::Orbit,
+        Self::Transfer,
+        Self::MoonOrbit,
+        Self::Recover,
+    ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Launch => "Launch from the pad",
+            Self::Orbit => "Reach a stable low orbit",
+            Self::Transfer => "Plan a TLI transfer to Moon",
+            Self::MoonOrbit => "Enter lunar orbit",
+            Self::Recover => "Land and recover",
+        }
+    }
+
+    const fn icon(complete: bool) -> UiIconKind {
+        if complete {
+            UiIconKind::ChecklistComplete
+        } else {
+            UiIconKind::ChecklistPending
+        }
+    }
+}
+
+fn mission_goal_completion(flight: &FlightSimState) -> [bool; MissionGoal::ALL.len()] {
+    let active_vessel = flight.world.active_vessel();
+    let moon_orbit = flight
+        .world
+        .active_vessel_id
+        .and_then(|id| flight.world.vessel_orbit_elements(id))
+        .is_some_and(|elements| {
+            flight.mission_phase == 2
+                && elements.bound
+                && flight
+                    .world
+                    .bodies
+                    .iter()
+                    .any(|body| body.id == elements.body_id && body.name == "Moon")
+        });
+
+    [
+        mission_has_launched(
+            flight.mission_phase,
+            active_vessel.is_some_and(|vessel| !vessel.landed),
+        ),
+        flight.mission_phase == 2,
+        flight.maneuver.enabled,
+        moon_orbit,
+        flight.recovered_summary,
+    ]
+}
+
+fn mission_has_launched(mission_phase: u8, airborne: bool) -> bool {
+    (1..=4).contains(&mission_phase) || airborne
+}
+
+fn latch_mission_progress(
+    completed: &mut [bool; MissionGoal::ALL.len()],
+    current: [bool; MissionGoal::ALL.len()],
+    reset: bool,
+) {
+    if reset {
+        completed.fill(false);
+    } else {
+        for (complete, achieved) in completed.iter_mut().zip(current) {
+            *complete |= achieved;
+        }
+    }
+}
+
+fn spawn_mission_checklist(
+    parent: &mut ChildSpawnerCommands<'_>,
+    icons: &PartIconRegistry,
+    enabled: bool,
+) {
+    parent
+        .spawn((
+            MissionChecklistPanel,
+            Pickable::IGNORE,
+            Node {
+                display: if enabled {
+                    Display::Flex
+                } else {
+                    Display::None
+                },
+                flex_direction: FlexDirection::Column,
+                row_gap: px(7.0),
+                padding: UiRect::top(px(4.0)),
+                ..default()
+            },
+        ))
+        .with_children(|panel| {
+            panel.spawn((
+                Text::new("MISSION OBJECTIVES"),
+                TextFont::from_font_size(10.0),
+                TextColor(UI_ACCENT),
+                Pickable::IGNORE,
+            ));
+
+            for goal in MissionGoal::ALL {
+                panel
+                    .spawn((
+                        MissionChecklistText(goal),
+                        Pickable::IGNORE,
+                        Node {
+                            flex_direction: FlexDirection::Row,
+                            align_items: AlignItems::Center,
+                            column_gap: px(7.0),
+                            ..default()
+                        },
+                    ))
+                    .with_children(|row| {
+                        if let Some(handle) = icons.ui_icons.get(&MissionGoal::icon(false)) {
+                            row.spawn((
+                                MissionChecklistIcon(goal),
+                                ImageNode {
+                                    image: handle.clone(),
+                                    color: UI_DIM,
+                                    ..default()
+                                },
+                                Pickable::IGNORE,
+                                Node {
+                                    width: px(15.0),
+                                    height: px(15.0),
+                                    min_width: px(15.0),
+                                    min_height: px(15.0),
+                                    ..default()
+                                },
+                            ));
+                        }
+                        row.spawn((
+                            Text::new(goal.label()),
+                            TextFont::from_font_size(11.0),
+                            TextColor(UI_DIM),
+                            Pickable::IGNORE,
+                        ));
+                    });
+            }
+        });
+}
+
+pub fn update_mission_checklist(
+    flight: Res<'_, FlightSimState>,
+    icons: Res<'_, PartIconRegistry>,
+    mut progress: ResMut<'_, MissionChecklistState>,
+    mut panel: Query<'_, '_, &mut Node, With<MissionChecklistPanel>>,
+    mut goal_icons: Query<'_, '_, (&MissionChecklistIcon, &mut ImageNode)>,
+    mut goal_texts: Query<'_, '_, (&MissionChecklistText, &mut TextColor)>,
+) {
+    let current = mission_goal_completion(&flight);
+    latch_mission_progress(
+        &mut progress.completed,
+        current,
+        flight.staging_count == 0 && flight.mission_phase == 5,
+    );
+
+    if let Ok(mut node) = panel.single_mut() {
+        node.display = if flight.show_tutorial {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+
+    let active = progress.completed.iter().position(|complete| !complete);
+    for (icon, mut image) in &mut goal_icons {
+        let index = MissionGoal::ALL.iter().position(|goal| *goal == icon.0);
+        let complete = index.is_some_and(|index| progress.completed[index]);
+        let kind = MissionGoal::icon(complete);
+        if let Some(handle) = icons.ui_icons.get(&kind)
+            && image.image != *handle
+        {
+            image.image = handle.clone();
+        }
+        let color = if complete {
+            UI_OK
+        } else if index == active {
+            UI_ACCENT
+        } else {
+            UI_DIM
+        };
+        if image.color != color {
+            image.color = color;
+        }
+    }
+    for (goal, mut text_color) in &mut goal_texts {
+        let index = MissionGoal::ALL.iter().position(|item| *item == goal.0);
+        let complete = index.is_some_and(|index| progress.completed[index]);
+        let color = if complete {
+            UI_OK
+        } else if index == active {
+            UI_TEXT
+        } else {
+            UI_DIM
+        };
+        if text_color.0 != color {
+            text_color.0 = color;
+        }
+    }
+}
 
 #[derive(Component)]
 pub struct FlightNavText;
@@ -80,12 +312,38 @@ pub struct ThrottleThumb;
 #[derive(Component)]
 pub struct ThrottlePercentText;
 
+#[derive(Component)]
+pub(crate) struct OnScreenControls;
+
+#[derive(Component)]
+pub(crate) struct RcsPad;
+
+#[derive(Component)]
+pub struct RcsTranslationButton(pub DVec2);
+
+#[derive(Component)]
+pub struct SteerButton(pub f64);
+
+#[derive(Component)]
+pub(crate) struct FuelGaugeFill;
+
+#[derive(Component)]
+pub(crate) struct FlightSimBarText;
+
 #[derive(Clone, Copy)]
 pub enum FlightUiAction {
     TriggerStage,
+    ArmChute,
     ToggleSas,
     SetSasMode(SasMode),
     ToggleRcs,
+    ToggleOnScreenControls,
+    ToggleTelemetryDetails,
+    ThrottleOff,
+    ThrottleMax,
+    WarpSlower,
+    WarpFaster,
+    TogglePause,
     PlanMoon,
     ClearManeuver,
     CycleVessel,
@@ -107,6 +365,9 @@ type PauseSummaryTextQuery<'w, 's> = Query<
         Without<FlightHudText>,
         Without<FlightNavText>,
         Without<FlightMissionFeedbackText>,
+        Without<FlightMissionFeedbackLabel>,
+        Without<FlightSimBarText>,
+        Without<FlightMapBadge>,
     ),
 >;
 
@@ -119,6 +380,10 @@ type RecoverButtonQuery<'w, 's> = Query<
         Without<FlightPauseModal>,
         Without<FlightControlsText>,
         Without<FlightMissionFeedbackText>,
+        Without<OnScreenControls>,
+        Without<RcsPad>,
+        Without<FuelGaugeFill>,
+        Without<FlightMapBadge>,
     ),
 >;
 
@@ -136,21 +401,104 @@ type RcsToggleBorderQuery<'w, 's> = Query<
 #[derive(SystemParam)]
 #[allow(clippy::struct_field_names)]
 pub struct HudSyncQueries<'w, 's> {
-    pub hud_q:
-        Query<'w, 's, &'static mut Text, (With<FlightHudText>, Without<FlightMissionFeedbackText>)>,
+    pub hud_q: Query<
+        'w,
+        's,
+        &'static mut Text,
+        (
+            With<FlightHudText>,
+            Without<FlightMissionFeedbackText>,
+            Without<FlightMissionFeedbackLabel>,
+            Without<FlightSimBarText>,
+            Without<FlightNavText>,
+            Without<PauseSummaryText>,
+            Without<FlightMapBadge>,
+        ),
+    >,
     pub mission_feedback_q: Query<
         'w,
         's,
-        (&'static mut Text, &'static mut Node),
+        &'static mut Node,
         (
             With<FlightMissionFeedbackText>,
-            Without<FlightHudText>,
-            Without<FlightNavText>,
+            Without<OnScreenControls>,
+            Without<RcsPad>,
+            Without<FuelGaugeFill>,
             Without<FlightControlsText>,
             Without<FlightPauseModal>,
             Without<RecoverButtonMarker>,
             Without<FlightMapBadge>,
+        ),
+    >,
+    mission_feedback_label_q: Query<
+        'w,
+        's,
+        &'static mut Text,
+        (
+            With<FlightMissionFeedbackLabel>,
+            Without<FlightHudText>,
+            Without<FlightNavText>,
             Without<PauseSummaryText>,
+            Without<FlightMapBadge>,
+            Without<FlightSimBarText>,
+        ),
+    >,
+    on_screen_controls_q: Query<
+        'w,
+        's,
+        &'static mut Node,
+        (
+            With<OnScreenControls>,
+            Without<RcsPad>,
+            Without<FuelGaugeFill>,
+            Without<FlightMissionFeedbackText>,
+            Without<FlightControlsText>,
+            Without<FlightPauseModal>,
+            Without<RecoverButtonMarker>,
+            Without<FlightMapBadge>,
+        ),
+    >,
+    rcs_pad_q: Query<
+        'w,
+        's,
+        &'static mut Node,
+        (
+            With<RcsPad>,
+            Without<OnScreenControls>,
+            Without<FuelGaugeFill>,
+            Without<FlightMissionFeedbackText>,
+            Without<FlightControlsText>,
+            Without<FlightPauseModal>,
+            Without<RecoverButtonMarker>,
+            Without<FlightMapBadge>,
+        ),
+    >,
+    fuel_gauge_q: Query<
+        'w,
+        's,
+        &'static mut Node,
+        (
+            With<FuelGaugeFill>,
+            Without<OnScreenControls>,
+            Without<RcsPad>,
+            Without<FlightMissionFeedbackText>,
+            Without<FlightControlsText>,
+            Without<FlightPauseModal>,
+            Without<RecoverButtonMarker>,
+            Without<FlightMapBadge>,
+        ),
+    >,
+    sim_bar_q: Query<
+        'w,
+        's,
+        &'static mut Text,
+        (
+            With<FlightSimBarText>,
+            Without<FlightHudText>,
+            Without<FlightMissionFeedbackLabel>,
+            Without<FlightNavText>,
+            Without<PauseSummaryText>,
+            Without<FlightMapBadge>,
         ),
     >,
     pub nav_q: Query<
@@ -161,13 +509,26 @@ pub struct HudSyncQueries<'w, 's> {
             With<FlightNavText>,
             Without<FlightHudText>,
             Without<FlightMissionFeedbackText>,
+            Without<FlightMissionFeedbackLabel>,
+            Without<FlightSimBarText>,
+            Without<PauseSummaryText>,
+            Without<FlightMapBadge>,
         ),
     >,
     pub help_node_q: Query<
         'w,
         's,
         &'static mut Node,
-        (With<FlightControlsText>, Without<FlightMissionFeedbackText>),
+        (
+            With<FlightControlsText>,
+            Without<FlightMissionFeedbackText>,
+            Without<OnScreenControls>,
+            Without<RcsPad>,
+            Without<FuelGaugeFill>,
+            Without<FlightPauseModal>,
+            Without<RecoverButtonMarker>,
+            Without<FlightMapBadge>,
+        ),
     >,
     pub modal_node_q: Query<
         'w,
@@ -177,11 +538,17 @@ pub struct HudSyncQueries<'w, 's> {
             With<FlightPauseModal>,
             Without<FlightControlsText>,
             Without<FlightMissionFeedbackText>,
+            Without<OnScreenControls>,
+            Without<RcsPad>,
+            Without<FuelGaugeFill>,
+            Without<RecoverButtonMarker>,
+            Without<FlightMapBadge>,
         ),
     >,
     pub modal_text_q: PauseSummaryTextQuery<'w, 's>,
     pub recover_btn_q: RecoverButtonQuery<'w, 's>,
-    pub sas_mode_q: Query<'w, 's, (&'static SasModeButton, &'static mut BorderColor)>,
+    pub sas_mode_q:
+        Query<'w, 's, (&'static SasModeButton, &'static mut BorderColor), Without<RcsToggleButton>>,
     pub sas_toggle_q:
         Query<'w, 's, &'static mut BorderColor, (With<SasToggleButton>, Without<SasModeButton>)>,
     pub rcs_toggle_q: RcsToggleBorderQuery<'w, 's>,
@@ -205,6 +572,11 @@ type FlightBadgeQuery<'w, 's> = Query<
         Without<FlightControlsText>,
         Without<RecoverButtonMarker>,
         Without<FlightMissionFeedbackText>,
+        Without<FlightMissionFeedbackLabel>,
+        Without<FlightSimBarText>,
+        Without<OnScreenControls>,
+        Without<RcsPad>,
+        Without<FuelGaugeFill>,
     ),
 >;
 
@@ -218,32 +590,443 @@ type FlightButtonStyleQuery<'w, 's> = Query<
 // ---------- DECLARATIONS / IMPLEMENTATION
 
 #[allow(clippy::too_many_lines)]
-pub fn spawn_flight_hud_ui(commands: &mut Commands<'_, '_>) {
+pub fn spawn_flight_hud_ui(
+    commands: &mut Commands<'_, '_>,
+    icons: &PartIconRegistry,
+    mission_guidance: bool,
+) {
     let panel_bg = BackgroundColor(Color::srgba(0.03, 0.06, 0.11, 0.88));
-    let border = uniform_border(Color::srgba(0.20, 0.72, 0.94, 0.55));
+    let border = uniform_border(Color::srgba(1.0, 0.66, 0.24, 0.62));
     let text_col = TextColor(Color::srgb(0.88, 0.96, 1.0));
+
+    commands
+        .spawn((
+            FlightEntity,
+            FlightMissionFeedbackText,
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(0.0),
+                right: px(0.0),
+                top: px(58.0),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Node {
+                    max_width: percent(80.0),
+                    padding: UiRect::axes(px(14.0), px(8.0)),
+                    border: UiRect::all(px(1.0)),
+                    border_radius: BorderRadius::all(CornerRadius::circular(px(6.0))),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.02, 0.07, 0.12, 0.88)),
+                uniform_border(Color::srgba(1.0, 0.66, 0.24, 0.78)),
+            ))
+            .with_children(|pill| {
+                pill.spawn((
+                    FlightMissionFeedbackLabel,
+                    Text::new(""),
+                    TextFont::from_font_size(15.0),
+                    TextColor(Color::srgb(1.0, 0.84, 0.60)),
+                ));
+            });
+        });
+
+    commands
+        .spawn((
+            FlightEntity,
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(0.0),
+                right: px(0.0),
+                top: px(12.0),
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Node {
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    column_gap: px(6.0),
+                    max_width: px(700.0),
+                    padding: UiRect::axes(px(9.0), px(6.0)),
+                    border: UiRect::all(px(1.0)),
+                    border_radius: BorderRadius::all(CornerRadius::circular(px(6.0))),
+                    ..default()
+                },
+                panel_bg,
+                border,
+            ))
+            .with_children(|bar| {
+                bar.spawn((
+                    FlightSimBarText,
+                    Node {
+                        max_width: px(320.0),
+                        ..default()
+                    },
+                    Text::new("Kepler Yard  |  1x"),
+                    TextFont::from_font_size(11.0),
+                    text_col,
+                ));
+                spawn_hud_btn(
+                    bar,
+                    icons,
+                    "Warp slower",
+                    "Reduce time warp [,]",
+                    FlightUiAction::WarpSlower,
+                    None,
+                    None,
+                    None,
+                );
+                spawn_hud_btn(
+                    bar,
+                    icons,
+                    "Warp faster",
+                    "Increase time warp [.]",
+                    FlightUiAction::WarpFaster,
+                    None,
+                    None,
+                    None,
+                );
+                spawn_hud_btn(
+                    bar,
+                    icons,
+                    "Pause",
+                    "Pause or resume the simulation [P]",
+                    FlightUiAction::TogglePause,
+                    None,
+                    None,
+                    None,
+                );
+            });
+        });
+
+    commands
+        .spawn((
+            FlightEntity,
+            Node {
+                position_type: PositionType::Absolute,
+                right: px(12.0),
+                top: px(78.0),
+                max_width: px(410.0),
+                flex_direction: FlexDirection::Row,
+                flex_wrap: FlexWrap::Wrap,
+                justify_content: JustifyContent::FlexEnd,
+                column_gap: px(4.0),
+                row_gap: px(4.0),
+                ..default()
+            },
+        ))
+        .with_children(|bar| {
+            spawn_hud_btn(
+                bar,
+                icons,
+                "Plan TLI",
+                "Plan a transfer burn to the Moon [M]",
+                FlightUiAction::PlanMoon,
+                None,
+                None,
+                None,
+            );
+            spawn_hud_btn(
+                bar,
+                icons,
+                "Clear plan",
+                "Clear the planned maneuver [V]",
+                FlightUiAction::ClearManeuver,
+                None,
+                None,
+                None,
+            );
+            spawn_hud_btn(
+                bar,
+                icons,
+                "Vessel",
+                "Switch to another vessel [[]/[]]",
+                FlightUiAction::CycleVessel,
+                None,
+                None,
+                None,
+            );
+            spawn_hud_btn(
+                bar,
+                icons,
+                "Focus",
+                "Cycle focus between your vessel and nearby bodies [Tab]",
+                FlightUiAction::CycleFocus,
+                None,
+                None,
+                None,
+            );
+            spawn_hud_btn(
+                bar,
+                icons,
+                "Help",
+                "Show or hide keyboard shortcuts [?]",
+                FlightUiAction::ToggleControlsHelp,
+                None,
+                None,
+                None,
+            );
+            spawn_hud_btn(
+                bar,
+                icons,
+                "Touch controls",
+                "Show or hide on-screen flight controls [F2]",
+                FlightUiAction::ToggleOnScreenControls,
+                None,
+                None,
+                None,
+            );
+        });
+
+    commands
+        .spawn((
+            FlightEntity,
+            OnScreenControls,
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(12.0),
+                bottom: px(12.0),
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::FlexEnd,
+                column_gap: px(8.0),
+                ..default()
+            },
+        ))
+        .with_children(|controls| {
+            controls
+                .spawn((
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::Center,
+                        row_gap: px(4.0),
+                        padding: UiRect::all(px(8.0)),
+                        border: UiRect::all(px(1.0)),
+                        border_radius: BorderRadius::all(CornerRadius::circular(px(6.0))),
+                        ..default()
+                    },
+                    panel_bg,
+                    border,
+                ))
+                .with_children(|panel| {
+                    panel.spawn((
+                        Text::new("THROTTLE"),
+                        TextFont::from_font_size(9.5),
+                        TextColor(Color::srgb(1.0, 0.80, 0.51)),
+                    ));
+                    spawn_throttle_slider(panel, icons);
+                });
+
+            controls
+                .spawn((
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        row_gap: px(4.0),
+                        padding: UiRect::all(px(8.0)),
+                        border: UiRect::all(px(1.0)),
+                        border_radius: BorderRadius::all(CornerRadius::circular(px(6.0))),
+                        ..default()
+                    },
+                    panel_bg,
+                    border,
+                ))
+                .with_children(|panel| {
+                    panel.spawn((
+                        Text::new("RCS TRANSLATION"),
+                        TextFont::from_font_size(9.5),
+                        TextColor(Color::srgb(1.0, 0.80, 0.51)),
+                    ));
+                    panel
+                        .spawn((
+                            RcsPad,
+                            Node {
+                                display: Display::None,
+                                flex_direction: FlexDirection::Column,
+                                align_items: AlignItems::Center,
+                                row_gap: px(3.0),
+                                ..default()
+                            },
+                        ))
+                        .with_children(|pad| {
+                            spawn_translation_button(pad, icons, "Fore", "H", DVec2::Y);
+                            pad.spawn(Node {
+                                flex_direction: FlexDirection::Row,
+                                column_gap: px(3.0),
+                                ..default()
+                            })
+                            .with_children(|row| {
+                                spawn_translation_button(row, icons, "Left", "Q", -DVec2::X);
+                                spawn_translation_button(row, icons, "Right", "E", DVec2::X);
+                            });
+                            spawn_translation_button(pad, icons, "Aft", "N", -DVec2::Y);
+                        });
+                    spawn_hud_btn(
+                        panel,
+                        icons,
+                        "RCS",
+                        "Toggle RCS thrusters [R]",
+                        FlightUiAction::ToggleRcs,
+                        None,
+                        None,
+                        Some(RcsToggleButton),
+                    );
+                });
+        });
+
+    commands
+        .spawn((
+            FlightEntity,
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(0.0),
+                right: px(0.0),
+                bottom: px(12.0),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Node {
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    column_gap: px(5.0),
+                    padding: UiRect::all(px(8.0)),
+                    border: UiRect::all(px(1.0)),
+                    border_radius: BorderRadius::all(CornerRadius::circular(px(6.0))),
+                    ..default()
+                },
+                panel_bg,
+                border,
+            ))
+            .with_children(|bar| {
+                spawn_hud_btn(
+                    bar,
+                    icons,
+                    "Stage",
+                    "Fire the next stage [Space]",
+                    FlightUiAction::TriggerStage,
+                    None,
+                    None,
+                    None,
+                );
+                spawn_hud_btn(
+                    bar,
+                    icons,
+                    "Arm chute",
+                    "Arm parachutes when speed, altitude, and descent are safe [G]",
+                    FlightUiAction::ArmChute,
+                    None,
+                    None,
+                    None,
+                );
+            });
+        });
+
+    commands
+        .spawn((
+            FlightEntity,
+            Node {
+                position_type: PositionType::Absolute,
+                right: px(12.0),
+                bottom: px(260.0),
+                flex_direction: FlexDirection::Row,
+                flex_wrap: FlexWrap::Wrap,
+                justify_content: JustifyContent::FlexEnd,
+                column_gap: px(3.0),
+                row_gap: px(3.0),
+                ..default()
+            },
+            panel_bg,
+            border,
+        ))
+        .with_children(|bar| {
+            spawn_hud_btn(
+                bar,
+                icons,
+                "SAS",
+                "Toggle attitude hold [T]",
+                FlightUiAction::ToggleSas,
+                Some(SasToggleButton),
+                None,
+                None,
+            );
+            for mode in [
+                SasMode::Stability,
+                SasMode::Prograde,
+                SasMode::Retrograde,
+                SasMode::RadialOut,
+                SasMode::Maneuver,
+            ] {
+                spawn_hud_btn(
+                    bar,
+                    icons,
+                    mode.label(),
+                    "Set SAS hold direction",
+                    FlightUiAction::SetSasMode(mode),
+                    None,
+                    Some(SasModeButton(mode)),
+                    None,
+                );
+            }
+        });
+
+    commands
+        .spawn((
+            FlightEntity,
+            OnScreenControls,
+            Node {
+                position_type: PositionType::Absolute,
+                right: px(12.0),
+                bottom: px(12.0),
+                flex_direction: FlexDirection::Row,
+                column_gap: px(4.0),
+                ..default()
+            },
+        ))
+        .with_children(|bar| {
+            spawn_steer_button(bar, icons, "Turn left", "A", 1.0);
+            spawn_steer_button(bar, icons, "Turn right", "D", -1.0);
+        });
 
     commands.spawn((
         FlightEntity,
-        FlightMissionFeedbackText,
+        FlightControlsText,
         Node {
             position_type: PositionType::Absolute,
-            left: percent(50.0),
-            top: px(46.0),
-            width: px(360.0),
-            margin: UiRect::left(px(-180.0)),
-            padding: UiRect::axes(px(14.0), px(8.0)),
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center,
+            display: Display::None,
+            right: px(12.0),
+            top: px(155.0),
+            max_width: px(420.0),
+            padding: UiRect::all(px(10.0)),
             border: UiRect::all(px(1.0)),
             border_radius: BorderRadius::all(CornerRadius::circular(px(6.0))),
             ..default()
         },
-        BackgroundColor(Color::srgba(0.02, 0.07, 0.12, 0.82)),
-        uniform_border(Color::srgba(0.32, 0.86, 1.0, 0.70)),
-        Text::new(""),
-        TextFont::from_font_size(15.0),
-        TextColor(Color::srgb(0.75, 0.94, 1.0)),
+        panel_bg,
+        border,
+        Text::new(
+            "[Space] Stage  [G] Arm Chute  [Shift/Ctrl/Z/X] Throttle\n\
+             [A/D] Steer  [T] SAS  [B] SAS Mode  [R] RCS  [H/N/Q/E] Translate\n\
+             [M] Plan TLI  [U/J] Pro dV  [O/L] Rad dV  [I/K] Lead  [V] Clear\n\
+             [./,] Warp  [P] Pause  [[]/[]] Vessel  [Tab] Focus  [F2] Touch Controls\n\
+             [F5] QuickSave  [F6/F7/F8] Save  [F9/F10] Load  [Esc] Flight Menu",
+        ),
+        TextFont::from_font_size(10.5),
+        TextColor(Color::srgba(0.86, 0.90, 0.93, 0.98)),
     ));
 
     commands
@@ -253,8 +1036,8 @@ pub fn spawn_flight_hud_ui(commands: &mut Commands<'_, '_>) {
                 position_type: PositionType::Absolute,
                 left: px(12.0),
                 top: px(12.0),
-                width: px(396.0),
-                padding: UiRect::all(px(11.0)),
+                width: px(390.0),
+                padding: UiRect::all(px(10.0)),
                 row_gap: px(7.0),
                 flex_direction: FlexDirection::Column,
                 border: UiRect::all(px(1.0)),
@@ -264,144 +1047,33 @@ pub fn spawn_flight_hud_ui(commands: &mut Commands<'_, '_>) {
             panel_bg,
             border,
         ))
-        .with_children(|parent| {
-            parent.spawn((
+        .with_children(|panel| {
+            panel.spawn((
                 FlightHudText,
-                Text::new("Initializing flight telemetry..."),
-                TextFont::from_font_size(11.5),
+                Text::new("Preparing telemetry..."),
+                TextFont::from_font_size(12.0),
                 text_col,
             ));
-
-            parent
+            spawn_fuel_gauge(panel);
+            panel
                 .spawn(Node {
                     flex_direction: FlexDirection::Row,
-                    flex_wrap: FlexWrap::Wrap,
-                    column_gap: px(4.0),
-                    row_gap: px(4.0),
+                    column_gap: px(5.0),
                     ..default()
                 })
                 .with_children(|bar| {
                     spawn_hud_btn(
                         bar,
-                        "STAGE [Space]",
-                        "Fire the next stage: ignite its engines, separate, or deploy its chute",
-                        FlightUiAction::TriggerStage,
-                        None,
-                        None,
-                        None,
-                    );
-                    spawn_hud_btn(
-                        bar,
-                        "SAS [T]",
-                        "Stability Assist: holds the ship's current orientation",
-                        FlightUiAction::ToggleSas,
-                        Some(SasToggleButton),
-                        None,
-                        None,
-                    );
-                    for mode in [
-                        SasMode::Stability,
-                        SasMode::Prograde,
-                        SasMode::Retrograde,
-                        SasMode::RadialOut,
-                        SasMode::Maneuver,
-                    ] {
-                        spawn_hud_btn(
-                            bar,
-                            mode.label(),
-                            "SAS hold mode - click to switch and enable SAS",
-                            FlightUiAction::SetSasMode(mode),
-                            None,
-                            Some(SasModeButton(mode)),
-                            None,
-                        );
-                    }
-                    spawn_hud_btn(
-                        bar,
-                        "RCS [R]",
-                        "Toggle RCS thrusters for fine translation (H/N fore-aft, Q/E lateral)",
-                        FlightUiAction::ToggleRcs,
-                        None,
-                        None,
-                        Some(RcsToggleButton),
-                    );
-                });
-
-            spawn_throttle_slider(parent);
-
-            parent
-                .spawn(Node {
-                    flex_direction: FlexDirection::Row,
-                    flex_wrap: FlexWrap::Wrap,
-                    column_gap: px(4.0),
-                    row_gap: px(4.0),
-                    ..default()
-                })
-                .with_children(|bar| {
-                    spawn_hud_btn(
-                        bar,
-                        "Plan TLI [M]",
-                        "Plan a Hohmann transfer burn to the Moon",
-                        FlightUiAction::PlanMoon,
-                        None,
-                        None,
-                        None,
-                    );
-                    spawn_hud_btn(
-                        bar,
-                        "Clear [V]",
-                        "Clear the planned maneuver node",
-                        FlightUiAction::ClearManeuver,
-                        None,
-                        None,
-                        None,
-                    );
-                    spawn_hud_btn(
-                        bar,
-                        "Vessel [ ] ]",
-                        "Cycle control to another vessel in flight",
-                        FlightUiAction::CycleVessel,
-                        None,
-                        None,
-                        None,
-                    );
-                    spawn_hud_btn(
-                        bar,
-                        "Focus [Tab]",
-                        "Cycle the camera's focus between your vessel and nearby bodies",
-                        FlightUiAction::CycleFocus,
-                        None,
-                        None,
-                        None,
-                    );
-                    spawn_hud_btn(
-                        bar,
-                        "Keys [?]",
-                        "Show or hide the full keyboard shortcut list",
-                        FlightUiAction::ToggleControlsHelp,
+                        icons,
+                        "Details",
+                        "Show more flight telemetry",
+                        FlightUiAction::ToggleTelemetryDetails,
                         None,
                         None,
                         None,
                     );
                 });
-
-            parent.spawn((
-                FlightControlsText,
-                Node {
-                    display: Display::None,
-                    ..default()
-                },
-                Text::new(
-                    "[Space] Stage  [G] Arm Chute  [Shift/Ctrl/Z/X] Throttle\n\
-                     [A/D] Steer  [T] SAS  [B] SAS Mode  [R] RCS  [H/N/Q/E] RCS Trans\n\
-                     [M] Plan TLI  [U/J] Pro dV  [O/L] Rad dV  [I/K] Lead  [V] Clear\n\
-                     [./,] Warp  [P] Pause  [[]/[]] Vessel  [Tab] Focus\n\
-                     [F5] QuickSave  [F6/F7/F8] Slot 1/2/3 Save  [F9/F10] Slot 1/2 Load\n\
-                     [Esc] Flight Menu",
-                ),
-                TextFont::from_font_size(10.5),
-                TextColor(Color::srgba(0.70, 0.86, 0.96, 0.90)),
-            ));
+            spawn_mission_checklist(panel, icons, mission_guidance);
         });
 
     commands
@@ -411,7 +1083,7 @@ pub fn spawn_flight_hud_ui(commands: &mut Commands<'_, '_>) {
             Node {
                 position_type: PositionType::Absolute,
                 right: px(16.0),
-                bottom: px(158.0),
+                bottom: px(188.0),
                 padding: UiRect::axes(px(9.0), px(6.0)),
                 border: UiRect::all(px(1.0)),
                 border_radius: BorderRadius::all(CornerRadius::circular(px(5.0))),
@@ -452,6 +1124,7 @@ pub fn spawn_flight_hud_ui(commands: &mut Commands<'_, '_>) {
         .spawn((
             FlightEntity,
             FlightPauseModal,
+            GlobalZIndex(100),
             Node {
                 position_type: PositionType::Absolute,
                 left: percent(0.0),
@@ -478,13 +1151,13 @@ pub fn spawn_flight_hud_ui(commands: &mut Commands<'_, '_>) {
                         ..default()
                     },
                     BackgroundColor(Color::srgba(0.04, 0.08, 0.14, 0.97)),
-                    uniform_border(Color::srgba(0.28, 0.88, 1.0, 0.85)),
+                    uniform_border(Color::srgba(1.0, 0.66, 0.24, 0.85)),
                 ))
                 .with_children(|card| {
                     card.spawn((
                         Text::new("MISSION CONTROL"),
                         TextFont::from_font_size(16.0),
-                        TextColor(Color::srgb(0.32, 0.90, 1.0)),
+                        TextColor(UI_ACCENT),
                     ));
                     card.spawn((
                         PauseSummaryText,
@@ -493,27 +1166,37 @@ pub fn spawn_flight_hud_ui(commands: &mut Commands<'_, '_>) {
                         text_col,
                     ));
 
-                    spawn_modal_btn(card, "Resume Flight [Esc]", FlightUiAction::Resume, false);
                     spawn_modal_btn(
                         card,
+                        icons,
+                        "Resume Flight [Esc]",
+                        FlightUiAction::Resume,
+                        false,
+                    );
+                    spawn_modal_btn(
+                        card,
+                        icons,
                         "Revert to Launchpad",
                         FlightUiAction::RevertToLaunchpad,
                         false,
                     );
                     spawn_modal_btn(
                         card,
+                        icons,
                         "Return to VAB Editor",
                         FlightUiAction::ReturnToVab,
                         false,
                     );
                     spawn_modal_btn(
                         card,
+                        icons,
                         "Return to Main Menu",
                         FlightUiAction::ReturnToMenu,
                         false,
                     );
                     spawn_modal_btn(
                         card,
+                        icons,
                         "Recover Vessel & End Mission",
                         FlightUiAction::RecoverVessel,
                         true,
@@ -524,6 +1207,7 @@ pub fn spawn_flight_hud_ui(commands: &mut Commands<'_, '_>) {
 
 fn spawn_hud_btn(
     bar: &mut ChildSpawnerCommands<'_>,
+    icons: &PartIconRegistry,
     caption: &str,
     tooltip: &str,
     action: FlightUiAction,
@@ -536,13 +1220,15 @@ fn spawn_hud_btn(
         Hovered::default(),
         Tooltip(tooltip.to_owned()),
         Node {
+            align_items: AlignItems::Center,
+            column_gap: px(5.0),
             padding: UiRect::axes(px(6.0), px(3.0)),
             border: UiRect::all(px(1.0)),
             border_radius: BorderRadius::all(CornerRadius::circular(px(3.0))),
             ..default()
         },
-        BackgroundColor(Color::srgba(0.08, 0.14, 0.22, 0.92)),
-        uniform_border(Color::srgba(0.24, 0.52, 0.72, 0.5)),
+        BackgroundColor(Color::srgba(0.06, 0.09, 0.13, 0.96)),
+        uniform_border(Color::srgba(1.0, 0.66, 0.24, 0.54)),
     ));
     if let Some(m) = sas_toggle {
         cmd.insert(m);
@@ -559,6 +1245,7 @@ fn spawn_hud_btn(
               mut clock: ResMut<'_, FlightClock>,
               mut focus: ResMut<'_, CameraFocusState>,
               mut zoom: ResMut<'_, CameraZoomState>,
+              mut settings: ResMut<'_, crate::state::AppSettings>,
               mut next_mode: ResMut<'_, NextState<GameMode>>| {
             apply_flight_ui_action(
                 action,
@@ -566,11 +1253,13 @@ fn spawn_hud_btn(
                 &mut clock,
                 &mut focus,
                 &mut zoom,
+                &mut settings,
                 &mut next_mode,
             );
         },
     )
     .with_children(|b| {
+        spawn_flight_icon(b, icons, flight_action_icon(action), 14.0);
         b.spawn((
             Text::new(caption),
             TextFont::from_font_size(10.5),
@@ -580,47 +1269,222 @@ fn spawn_hud_btn(
     });
 }
 
-const THROTTLE_TRACK_W: f32 = 150.0;
-const THROTTLE_THUMB_W: f32 = 16.0;
+const fn flight_action_icon(action: FlightUiAction) -> UiIconKind {
+    match action {
+        FlightUiAction::TriggerStage => UiIconKind::Stage,
+        FlightUiAction::ArmChute => UiIconKind::Parachute,
+        FlightUiAction::ToggleSas | FlightUiAction::SetSasMode(_) => UiIconKind::Sas,
+        FlightUiAction::ToggleRcs => UiIconKind::Rcs,
+        FlightUiAction::ToggleOnScreenControls => UiIconKind::TouchControls,
+        FlightUiAction::ToggleTelemetryDetails => UiIconKind::Expand,
+        FlightUiAction::ThrottleOff | FlightUiAction::ClearManeuver => UiIconKind::Clear,
+        FlightUiAction::ThrottleMax | FlightUiAction::RevertToLaunchpad => UiIconKind::Launch,
+        FlightUiAction::WarpSlower => UiIconKind::WarpSlower,
+        FlightUiAction::WarpFaster => UiIconKind::WarpFaster,
+        FlightUiAction::TogglePause => UiIconKind::Pause,
+        FlightUiAction::PlanMoon => UiIconKind::Transfer,
+        FlightUiAction::CycleVessel => UiIconKind::Vessel,
+        FlightUiAction::CycleFocus => UiIconKind::Focus,
+        FlightUiAction::ToggleControlsHelp => UiIconKind::Help,
+        FlightUiAction::Resume => UiIconKind::Resume,
+        FlightUiAction::ReturnToVab => UiIconKind::RocketPreset,
+        FlightUiAction::ReturnToMenu => UiIconKind::Home,
+        FlightUiAction::RecoverVessel => UiIconKind::ChecklistComplete,
+    }
+}
 
-/// A vertical click-and-drag throttle control, so the mouse can set thrust directly instead of
-/// only nudging it with Shift/Ctrl. Keyboard throttle control keeps working side by side.
-fn spawn_throttle_slider(parent: &mut ChildSpawnerCommands<'_>) {
+fn spawn_flight_icon(
+    parent: &mut ChildSpawnerCommands<'_>,
+    icons: &PartIconRegistry,
+    kind: UiIconKind,
+    size: f32,
+) {
+    if let Some(handle) = icons.ui_icons.get(&kind) {
+        parent.spawn((
+            ImageNode {
+                image: handle.clone(),
+                color: UI_ACCENT,
+                ..default()
+            },
+            Pickable::IGNORE,
+            Node {
+                width: px(size),
+                height: px(size),
+                min_width: px(size),
+                min_height: px(size),
+                flex_shrink: 0.0,
+                ..default()
+            },
+        ));
+    }
+}
+
+const THROTTLE_TRACK_H: f32 = 142.0;
+const THROTTLE_THUMB_H: f32 = 16.0;
+
+fn spawn_fuel_gauge(parent: &mut ChildSpawnerCommands<'_>) {
     parent
-        .spawn(Node {
-            flex_direction: FlexDirection::Row,
-            align_items: AlignItems::Center,
-            column_gap: px(8.0),
-            margin: UiRect::top(px(2.0)),
-            ..default()
-        })
-        .with_children(|row| {
-            row.spawn((
-                Text::new("Throttle"),
-                TextFont::from_font_size(10.5),
+        .spawn((
+            Node {
+                width: percent(100.0),
+                height: px(6.0),
+                border_radius: BorderRadius::all(CornerRadius::circular(px(3.0))),
+                overflow: Overflow::clip(),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.16, 0.21, 0.26, 0.95)),
+        ))
+        .with_children(|track| {
+            track.spawn((
+                FuelGaugeFill,
+                Node {
+                    width: percent(100.0),
+                    height: percent(100.0),
+                    ..default()
+                },
+                BackgroundColor(Color::srgb(1.0, 0.66, 0.24)),
+            ));
+        });
+}
+
+fn spawn_translation_button(
+    parent: &mut ChildSpawnerCommands<'_>,
+    icons: &PartIconRegistry,
+    caption: &str,
+    shortcut: &str,
+    direction: DVec2,
+) {
+    parent
+        .spawn((
+            Button,
+            Hovered::default(),
+            RcsTranslationButton(direction),
+            Tooltip(format!("Hold to translate {caption} [{shortcut}]")),
+            Node {
+                min_width: px(54.0),
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: px(4.0),
+                padding: UiRect::axes(px(4.0), px(4.0)),
+                border: UiRect::all(px(1.0)),
+                border_radius: BorderRadius::all(CornerRadius::circular(px(4.0))),
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            BackgroundColor(BTN_BG),
+            uniform_border(BTN_BORDER),
+        ))
+        .with_children(|button| {
+            let icon = if direction.x < -0.5 {
+                UiIconKind::ArrowLeft
+            } else if direction.x > 0.5 {
+                UiIconKind::ArrowRight
+            } else if direction.y > 0.5 {
+                UiIconKind::ArrowUp
+            } else {
+                UiIconKind::ArrowDown
+            };
+            spawn_flight_icon(button, icons, icon, 12.0);
+            button.spawn((
+                Text::new(caption),
+                TextFont::from_font_size(9.0),
                 TextColor(Color::srgb(0.88, 0.96, 1.0)),
                 Pickable::IGNORE,
             ));
-            row.spawn((
+        });
+}
+
+fn spawn_steer_button(
+    parent: &mut ChildSpawnerCommands<'_>,
+    icons: &PartIconRegistry,
+    caption: &str,
+    shortcut: &str,
+    direction: f64,
+) {
+    parent
+        .spawn((
+            Button,
+            Hovered::default(),
+            SteerButton(direction),
+            Tooltip(format!(
+                "Hold to steer; SAS yields while held. [{shortcut}]"
+            )),
+            Node {
+                min_width: px(94.0),
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: px(5.0),
+                padding: UiRect::axes(px(7.0), px(7.0)),
+                border: UiRect::all(px(1.0)),
+                border_radius: BorderRadius::all(CornerRadius::circular(px(5.0))),
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            BackgroundColor(BTN_BG),
+            uniform_border(BTN_BORDER),
+        ))
+        .with_children(|button| {
+            let icon = if direction > 0.0 {
+                UiIconKind::TurnLeft
+            } else {
+                UiIconKind::TurnRight
+            };
+            spawn_flight_icon(button, icons, icon, 14.0);
+            button.spawn((
+                Text::new(caption),
+                TextFont::from_font_size(9.5),
+                TextColor(Color::srgb(0.88, 0.96, 1.0)),
+                Pickable::IGNORE,
+            ));
+        });
+}
+
+/// A vertical click-and-drag throttle control, so the mouse can set thrust directly instead of
+/// only nudging it with Shift/Ctrl. Keyboard throttle control keeps working side by side.
+fn spawn_throttle_slider(parent: &mut ChildSpawnerCommands<'_>, icons: &PartIconRegistry) {
+    parent
+        .spawn(Node {
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center,
+            row_gap: px(5.0),
+            margin: UiRect::top(px(2.0)),
+            ..default()
+        })
+        .with_children(|column| {
+            column
+                .spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    column_gap: px(5.0),
+                    ..default()
+                })
+                .with_children(|row| {
+                    row.spawn((
+                        Text::new("100"),
+                        TextFont::from_font_size(9.0),
+                        TextColor(Color::srgb(0.88, 0.96, 1.0)),
+                        Pickable::IGNORE,
+                    ));
+                    row.spawn((
                 Slider {
-                    orientation: SliderOrientation::Horizontal,
+                    orientation: SliderOrientation::Vertical,
                     ..default()
                 },
                 SliderRange::new(0.0, 100.0),
                 SliderValue(100.0),
                 Tooltip(String::from(
-                    "Drag to set throttle directly\n[Shift/Up] More  [Ctrl/Down] Less  [Z] Full  [X] Cut",
+                    "Drag to set throttle\n[Shift/Up] More  [Ctrl/Down] Less  [Z] Full  [X] Cut",
                 )),
                 Node {
                     position_type: PositionType::Relative,
-                    width: px(THROTTLE_TRACK_W),
-                    height: px(18.0),
+                    width: px(18.0),
+                    height: px(THROTTLE_TRACK_H),
                     padding: UiRect::all(px(2.0)),
                     border: UiRect::all(px(1.0)),
                     border_radius: BorderRadius::all(CornerRadius::circular(px(9.0))),
                     ..default()
                 },
-                BackgroundColor(Color::srgba(0.08, 0.14, 0.22, 0.92)),
+                BackgroundColor(BTN_BG),
                 uniform_border(BTN_BORDER),
             ))
             .with_children(|track| {
@@ -630,14 +1494,14 @@ fn spawn_throttle_slider(parent: &mut ChildSpawnerCommands<'_>) {
                     Pickable::IGNORE,
                     Node {
                         position_type: PositionType::Absolute,
-                        left: px(0.0),
-                        top: px(1.0),
-                        width: px(THROTTLE_THUMB_W),
-                        height: px(14.0),
+                        left: px(1.0),
+                        top: px(0.0),
+                        width: px(14.0),
+                        height: px(THROTTLE_THUMB_H),
                         border_radius: BorderRadius::all(CornerRadius::circular(px(7.0))),
                         ..default()
                     },
-                    BackgroundColor(Color::srgb(0.30, 0.95, 0.55)),
+                    BackgroundColor(Color::srgb(1.0, 0.66, 0.24)),
                 ));
             })
             .observe(
@@ -645,13 +1509,52 @@ fn spawn_throttle_slider(parent: &mut ChildSpawnerCommands<'_>) {
                     flight.throttle_override = Some((f64::from(ev.value) / 100.0).clamp(0.0, 1.0));
                 },
             );
-            row.spawn((
+                    row.spawn((
+                        Text::new("0"),
+                        TextFont::from_font_size(9.0),
+                        TextColor(Color::srgb(0.88, 0.96, 1.0)),
+                        Pickable::IGNORE,
+                    ));
+                });
+            column.spawn((
                 ThrottlePercentText,
                 Text::new("100%"),
                 TextFont::from_font_size(10.5),
                 TextColor(Color::srgb(0.88, 0.96, 1.0)),
                 Pickable::IGNORE,
             ));
+            spawn_throttle_presets(column, icons);
+        });
+}
+
+fn spawn_throttle_presets(parent: &mut ChildSpawnerCommands<'_>, icons: &PartIconRegistry) {
+    parent
+        .spawn(Node {
+            flex_direction: FlexDirection::Row,
+            column_gap: px(3.0),
+            ..default()
+        })
+        .with_children(|row| {
+            spawn_hud_btn(
+                row,
+                icons,
+                "OFF",
+                "Set throttle to zero",
+                FlightUiAction::ThrottleOff,
+                None,
+                None,
+                None,
+            );
+            spawn_hud_btn(
+                row,
+                icons,
+                "MAX",
+                "Set throttle to maximum",
+                FlightUiAction::ThrottleMax,
+                None,
+                None,
+                None,
+            );
         });
 }
 
@@ -673,8 +1576,8 @@ pub fn sync_throttle_slider(
         commands.entity(entity).insert(SliderValue(target));
     }
     if let Ok(mut node) = thumb_q.single_mut() {
-        let travel = THROTTLE_TRACK_W - THROTTLE_THUMB_W - 4.0;
-        node.left = px((value.0 / 100.0).clamp(0.0, 1.0) * travel);
+        let travel = THROTTLE_TRACK_H - THROTTLE_THUMB_H - 4.0;
+        node.top = px((1.0 - value.0 / 100.0).clamp(0.0, 1.0) * travel);
     }
     if let Ok(mut text) = pct_q.single_mut() {
         let new_text = format!("{:.0}%", flight.throttle * 100.0);
@@ -686,6 +1589,7 @@ pub fn sync_throttle_slider(
 
 fn spawn_modal_btn(
     card: &mut ChildSpawnerCommands<'_>,
+    icons: &PartIconRegistry,
     caption: &str,
     action: FlightUiAction,
     is_recover: bool,
@@ -695,6 +1599,8 @@ fn spawn_modal_btn(
         Hovered::default(),
         Tooltip(caption.to_owned()),
         Node {
+            flex_direction: FlexDirection::Row,
+            column_gap: px(7.0),
             padding: UiRect::axes(px(10.0), px(7.0)),
             align_items: AlignItems::Center,
             justify_content: JustifyContent::Center,
@@ -702,8 +1608,8 @@ fn spawn_modal_btn(
             border_radius: BorderRadius::all(CornerRadius::circular(px(5.0))),
             ..default()
         },
-        BackgroundColor(Color::srgba(0.08, 0.16, 0.26, 0.95)),
-        uniform_border(Color::srgba(0.28, 0.72, 0.92, 0.7)),
+        BackgroundColor(Color::srgba(0.06, 0.09, 0.13, 0.96)),
+        uniform_border(Color::srgba(1.0, 0.66, 0.24, 0.64)),
     ));
     if is_recover {
         cmd.insert(RecoverButtonMarker);
@@ -714,6 +1620,7 @@ fn spawn_modal_btn(
               mut clock: ResMut<'_, FlightClock>,
               mut focus: ResMut<'_, CameraFocusState>,
               mut zoom: ResMut<'_, CameraZoomState>,
+              mut settings: ResMut<'_, crate::state::AppSettings>,
               mut next_mode: ResMut<'_, NextState<GameMode>>| {
             apply_flight_ui_action(
                 action,
@@ -721,11 +1628,13 @@ fn spawn_modal_btn(
                 &mut clock,
                 &mut focus,
                 &mut zoom,
+                &mut settings,
                 &mut next_mode,
             );
         },
     )
     .with_children(|b| {
+        spawn_flight_icon(b, icons, flight_action_icon(action), 15.0);
         b.spawn((
             Text::new(caption),
             TextFont::from_font_size(12.0),
@@ -741,12 +1650,14 @@ pub fn apply_flight_ui_action(
     clock: &mut FlightClock,
     focus: &mut CameraFocusState,
     zoom: &mut CameraZoomState,
+    settings: &mut crate::state::AppSettings,
     next_mode: &mut NextState<GameMode>,
 ) {
     match action {
         FlightUiAction::TriggerStage => {
             flight.stage_requested = true;
         }
+        FlightUiAction::ArmChute => arm_parachutes_for_descent(flight),
         FlightUiAction::ToggleSas => {
             flight.sas_enabled = !flight.sas_enabled;
         }
@@ -762,6 +1673,40 @@ pub fn apply_flight_ui_action(
             } else {
                 String::from("RCS thrusters OFF.")
             };
+        }
+        FlightUiAction::ToggleOnScreenControls => {
+            flight.show_on_screen_controls = !flight.show_on_screen_controls;
+            settings.show_on_screen_controls = flight.show_on_screen_controls;
+            if let Err(err) = crate::save_io::save_settings(
+                settings.borderless_fullscreen,
+                settings.show_tutorial,
+                settings.show_on_screen_controls,
+            ) {
+                warn!("Could not save on-screen control preference: {err}");
+            }
+        }
+        FlightUiAction::ToggleTelemetryDetails => {
+            flight.show_telemetry_details = !flight.show_telemetry_details;
+        }
+        FlightUiAction::ThrottleOff => {
+            flight.throttle = 0.0;
+        }
+        FlightUiAction::ThrottleMax => {
+            flight.throttle = 1.0;
+        }
+        FlightUiAction::WarpSlower => {
+            clock.warp_index = clock.warp_index.saturating_sub(1);
+        }
+        FlightUiAction::WarpFaster => {
+            let cap = if flight.world.requires_physical_warp() {
+                crate::state::PHYSICAL_WARP_MAX_INDEX
+            } else {
+                crate::state::TIME_WARP_LEVELS.len() - 1
+            };
+            clock.warp_index = (clock.warp_index + 1).min(cap);
+        }
+        FlightUiAction::TogglePause => {
+            clock.paused = !clock.paused;
         }
         FlightUiAction::PlanMoon => {
             if let Some(v) = flight.world.active_vessel()
@@ -814,6 +1759,7 @@ pub fn apply_flight_ui_action(
         FlightUiAction::Resume => {
             flight.pause_menu_open = false;
             flight.recovered_summary = false;
+            clock.paused = false;
         }
         FlightUiAction::RevertToLaunchpad => {
             flight.request_revert_pad = true;
@@ -836,12 +1782,46 @@ pub fn apply_flight_ui_action(
     }
 }
 
+pub fn arm_parachutes_for_descent(flight: &mut FlightSimState) {
+    let safety = flight.world.active_vessel().and_then(|active| {
+        flight.world.bodies.iter().find_map(|body| {
+            let altitude_m = active.pos.distance(body.pos) - body.radius_m;
+            let atmosphere = body.atmosphere?;
+            let density = atmosphere.density_at(altitude_m);
+            let rel_vel = active.vel - body.vel;
+            let outward = (active.pos - body.pos).normalize_or_zero().dot(rel_vel);
+            (density > 0.01).then_some((altitude_m, rel_vel.length(), outward))
+        })
+    });
+
+    if let Some((altitude_m, speed_m_s, outward_m_s)) = safety
+        && altitude_m <= 5_500.0
+        && speed_m_s <= 320.0
+        && outward_m_s < 0.0
+    {
+        if let Some(active) = flight.world.active_vessel_mut() {
+            let armed = active.arm_all_parachutes();
+            flight.status_banner = if armed > 0 {
+                format!("Armed {armed} parachute(s).")
+            } else if active.any_chute_armed() {
+                String::from("Parachutes are already armed.")
+            } else {
+                String::from("This vessel has no parachute to arm.")
+            };
+        }
+    } else {
+        flight.status_banner = String::from(
+            "Chutes need dense air, descent, altitude below 5.5 km, and speed below 320 m/s.",
+        );
+    }
+}
+
 pub fn style_flight_buttons_on_change(mut buttons: FlightButtonStyleQuery<'_, '_>) {
     for (hovered, pressed, mut bg) in &mut buttons {
         *bg = match (pressed, hovered.get()) {
-            (true, _) => BackgroundColor(Color::srgba(0.16, 0.38, 0.56, 0.98)),
-            (false, true) => BackgroundColor(Color::srgba(0.12, 0.24, 0.36, 0.95)),
-            (false, false) => BackgroundColor(Color::srgba(0.08, 0.14, 0.22, 0.92)),
+            (true, _) => BackgroundColor(Color::srgba(0.32, 0.21, 0.09, 0.98)),
+            (false, true) => BackgroundColor(Color::srgba(0.16, 0.12, 0.08, 0.98)),
+            (false, false) => BackgroundColor(Color::srgba(0.06, 0.09, 0.13, 0.96)),
         };
     }
 }
@@ -853,9 +1833,9 @@ pub fn style_flight_buttons_on_release(
     for entity in removed_pressed.read() {
         if let Ok((hovered, mut bg)) = buttons.get_mut(entity) {
             *bg = if hovered.get() {
-                BackgroundColor(Color::srgba(0.12, 0.24, 0.36, 0.95))
+                BackgroundColor(Color::srgba(0.16, 0.12, 0.08, 0.98))
             } else {
-                BackgroundColor(Color::srgba(0.08, 0.14, 0.22, 0.92))
+                BackgroundColor(Color::srgba(0.06, 0.09, 0.13, 0.96))
             };
         }
     }
@@ -876,7 +1856,7 @@ pub fn draw_navball_gizmo(
 
     let center = Vec2::new(
         (0.5 * window.width() - 88.0).max(60.0) * ortho_scale,
-        (-0.5 * window.height() + 86.0).min(-60.0) * ortho_scale,
+        (-0.5 * window.height() + 108.0).min(-60.0) * ortho_scale,
     );
     let r = 56.0 * ortho_scale;
 
@@ -967,8 +1947,48 @@ pub fn update_flight_hud_and_badges(
         *nav_txt = Text::new(format_navball_readout(flight));
     }
 
-    if let Ok((mut feedback_txt, mut feedback_node)) = hud.mission_feedback_q.single_mut() {
-        *feedback_txt = Text::new(flight.mission_feedback.clone());
+    if let Ok(mut sim_bar) = hud.sim_bar_q.single_mut() {
+        let label = format_flight_sim_bar(flight, clock);
+        if sim_bar.0 != label {
+            sim_bar.0 = label;
+        }
+    }
+
+    for mut node in &mut hud.on_screen_controls_q {
+        node.display = if flight.show_on_screen_controls {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+
+    for mut node in &mut hud.rcs_pad_q {
+        node.display = if flight.rcs_enabled {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+
+    if let (Ok(mut gauge), Some(vessel)) =
+        (hud.fuel_gauge_q.single_mut(), flight.world.active_vessel())
+    {
+        let fuel_cap = vessel.total_fuel_capacity_kg();
+        let fuel_percent = if fuel_cap > 0.0 {
+            (vessel.total_fuel_kg() / fuel_cap).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        gauge.width = percent((fuel_percent * 100.0) as f32);
+    }
+
+    if let Ok(mut feedback_txt) = hud.mission_feedback_label_q.single_mut() {
+        if feedback_txt.0 != flight.mission_feedback {
+            feedback_txt.0.clone_from(&flight.mission_feedback);
+        }
+    }
+
+    if let Ok(mut feedback_node) = hud.mission_feedback_q.single_mut() {
         feedback_node.display = if flight.mission_feedback.is_empty() {
             Display::None
         } else {
@@ -1023,7 +2043,7 @@ pub fn update_flight_hud_and_badges(
         *border = if active {
             uniform_border(Color::srgba(0.28, 0.96, 0.62, 0.96))
         } else {
-            uniform_border(Color::srgba(0.24, 0.52, 0.72, 0.45))
+            uniform_border(BTN_BORDER)
         };
     }
     if let Ok(mut b) = hud.sas_toggle_q.single_mut() {
@@ -1037,7 +2057,7 @@ pub fn update_flight_hud_and_badges(
         *b = if flight.rcs_enabled {
             uniform_border(Color::srgba(0.32, 0.92, 1.0, 0.96))
         } else {
-            uniform_border(Color::srgba(0.24, 0.52, 0.72, 0.45))
+            uniform_border(BTN_BORDER)
         };
     }
 
@@ -1160,6 +2180,27 @@ fn format_navball_readout(flight: &FlightSimState) -> String {
     )
 }
 
+fn format_flight_sim_bar(flight: &FlightSimState, clock: &FlightClock) -> String {
+    let vessel = flight
+        .world
+        .active_vessel()
+        .map_or("No vessel", |v| v.name.as_str());
+    let warp_state = if clock.paused {
+        "PAUSED"
+    } else if clock.physical_capped {
+        "PHYS"
+    } else {
+        "RAILS"
+    };
+
+    format!(
+        "{vessel}  |  MET {:.0}s  |  {:.0}x {warp_state}\n{}",
+        flight.mission_elapsed_s,
+        clock.warp_factor(),
+        flight.status_banner
+    )
+}
+
 #[allow(clippy::too_many_lines)]
 fn format_flight_hud(flight: &FlightSimState, clock: &FlightClock) -> String {
     let Some(v) = flight.world.active_vessel() else {
@@ -1207,6 +2248,14 @@ fn format_flight_hud(flight: &FlightSimState, clock: &FlightClock) -> String {
     } else {
         String::from("--")
     };
+    let thermal_line = if v.peak_temperature_k() > 350.0 || v.total_ablator_kg() < abl_cap {
+        format!(
+            "Temp {:.0} K  |  Ablator {abl_str}\n",
+            v.peak_temperature_k()
+        )
+    } else {
+        String::new()
+    };
     let chute_str = if v.any_chute_deployed() {
         "DEPLOYED"
     } else if v.any_chute_armed() {
@@ -1250,56 +2299,34 @@ fn format_flight_hud(flight: &FlightSimState, clock: &FlightClock) -> String {
     };
 
     let warp_mode = if clock.paused {
-        " (PAUSED)"
+        "PAUSED"
     } else if clock.physical_capped {
-        " (PHYS)"
+        "PHYS"
     } else {
-        " (RAILS)"
+        "RAILS"
     };
-    let tutorial = if flight.show_tutorial {
-        "\nMISSION CHECKLIST\n\
-         [ ] Launch from the pad\n\
-         [ ] Reach a stable low orbit\n\
-         [ ] Plan a TLI transfer to Moon\n\
-         [ ] Enter lunar orbit\n\
-         [ ] Land and recover"
-    } else {
-        ""
-    };
+    let primary = format!(
+        "{status}  |  {body_name}\n\
+         ALT  {alt_km:.1} km   SPEED  {speed:.0} m/s\n\
+         AP   {ap_km:.1} km   PE     {pe_km:.1} km\n\
+         FUEL {fuel_pct:.0}%  |  {fuel_kg:.0}/{cap_kg:.0} kg"
+    );
+    if !flight.show_telemetry_details {
+        return primary;
+    }
 
+    let mission_elapsed = flight.mission_elapsed_s;
+    let warp_factor = clock.warp_factor();
+    let throttle = flight.throttle * 100.0;
+    let stage = v.current_stage;
+    let max_stage = v.max_stage + 1;
+    let mass = v.total_mass_kg;
     format!(
-        "TELEMETRY - {} ({})\n\
-         Status: {}   MET: {:.1} s   Warp: {}x{}\n\
-         Alt: {:.2} km   Speed: {:.1} m/s\n\
-         Ap: {:.2} km   Pe: {:.2} km   Ecc: {:.4}\n\
-         Temp: {:.0} K   Ablator: {}   Chute: {}\n\
-         Throttle: {:.0}%   Stage: {}/{}   Mass: {:.0} kg\n\
-         Fuel: {:.0} kg ({:.0}%)\n\
-         {}\n\
-         {}{}",
-        v.name,
-        body_name,
-        status,
-        flight.mission_elapsed_s,
-        clock.warp_factor(),
-        warp_mode,
-        alt_km,
-        speed,
-        ap_km,
-        pe_km,
-        ecc,
-        v.peak_temperature_k(),
-        abl_str,
-        chute_str,
-        flight.throttle * 100.0,
-        v.current_stage,
-        v.max_stage + 1,
-        v.total_mass_kg,
-        fuel_kg,
-        fuel_pct,
-        transfer_str,
-        flight.status_banner,
-        tutorial,
+        "{primary}\n\
+         MET {mission_elapsed:.1} s  |  e {ecc:.3}  |  Warp {warp_factor:.0}x {warp_mode}\n\
+         Throttle {throttle:.0}%  |  Stage {stage}/{max_stage}  |  Mass {mass:.0} kg\n\
+         {thermal_line}Chute {chute_str}\n\
+         {transfer_str}"
     )
 }
 
@@ -1329,3 +2356,30 @@ fn format_mission_summary(flight: &FlightSimState) -> String {
 }
 
 // ---------- EXPORTS
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_goal_waits_until_ascent_or_airborne_state() {
+        assert!(mission_has_launched(1, false));
+        assert!(mission_has_launched(5, true));
+        assert!(!mission_has_launched(0, false));
+        assert!(!mission_has_launched(5, false));
+    }
+
+    #[test]
+    fn mission_progress_keeps_completed_goals_until_revert() {
+        let mut completed = [false; MissionGoal::ALL.len()];
+        latch_mission_progress(&mut completed, [true, false, false, false, false], false);
+        latch_mission_progress(&mut completed, [false, true, false, false, false], false);
+        latch_mission_progress(&mut completed, [false, false, true, false, false], false);
+        latch_mission_progress(&mut completed, [false, false, false, true, false], false);
+        latch_mission_progress(&mut completed, [false, false, false, false, true], false);
+        assert_eq!(completed, [true; MissionGoal::ALL.len()]);
+
+        latch_mission_progress(&mut completed, [false; MissionGoal::ALL.len()], true);
+        assert_eq!(completed, [false; MissionGoal::ALL.len()]);
+    }
+}
