@@ -1,0 +1,47 @@
+{
+  "skills": {
+    "agent-browser": {
+      "commit": "5e837c34b155d745e8d21b3e16726b53feded2b9",
+      "computedHash": "a0dfac7503f69bcf529b2660fc79964064c4f179eb65695904ddc45fc0d99d20",
+      "skillPath": "skills/agent-browser/SKILL.md",
+      "source": "vercel-labs/agent-browser",
+      "sourceType": "github"
+    },
+    "no-ai-slop": {
+      "commit": "000650b156983f5159695b441477f4e63b25dc85",
+      "computedHash": "325408c3843e4a9d148a439fa665a0722d1248e23da8ef84646c9647ff4b3f88",
+      "skillPath": "skills/no-ai-slop/SKILL.md",
+      "source": "petergyang/no-ai-slop",
+      "sourceType": "github"
+    },
+    "rust-best-practices": {
+      "commit": "02e1fc572a830921a7109d34b566289d05117389",
+      "computedHash": "7e12e68aa50152eb7ba9ea1f88ca5380c846ea0175f8ab6788bb79b7faf12ca0",
+      "skillPath": "skills/rust-best-practices/SKILL.md",
+      "source": "apollographql/skills",
+      "sourceType": "github"
+    },
+    "stop-slop": {
+      "commit": "8da1f030185bdfe8471220585162991eaeb970e9",
+      "computedHash": "02a5b429945020ed8a5ed4024d57384258c2596f09ab42c3e7498a8a43ec1c36",
+      "skillPath": "SKILL.md",
+      "source": "hardikpandya/stop-slop",
+      "sourceType": "github"
+    },
+    "ui-taste": {
+      "computedHash": "85da37a788dc4b5b63411e5681403d930b1077604a20497739fa05c8d21f01fc",
+      "source": "uizze.sh",
+      "sourceType": "well-known",
+      "sourceUrl": "https://uizze.sh/",
+      "wellKnownDigest": "sha256:f26d607ceb3f3a6fa8c98f8dbcb2b1aeb0392de1953e826bb8893d9e49983bf9"
+    },
+    "web-design-guidelines": {
+      "commit": "5a37a6329fbad3666c3207392a6a7c0110e92efb",
+      "computedHash": "5994e4cfd86144903d2ba750f862b9e36af15e3297aac983679e347b99f6cb71",
+      "skillPath": "skills/web-design-guidelines/SKILL.md",
+      "source": "vercel-labs/agent-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
