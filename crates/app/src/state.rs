@@ -138,6 +138,18 @@ pub struct AudioCueQueue {
     pub cues: Vec<AudioCue>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManeuverHandleAxis {
+    Prograde,
+    Retrograde,
+    RadialOut,
+}
+
+#[derive(Resource, Clone, Copy, Debug, Default)]
+pub struct ManeuverDragState {
+    pub active_axis: Option<ManeuverHandleAxis>,
+}
+
 pub struct StatePlugin;
 
 // ---------- DECLARATIONS / IMPLEMENTATION
@@ -315,6 +327,7 @@ impl Plugin for StatePlugin {
             .init_resource::<FlightClock>()
             .init_resource::<ActiveLaunchSystem>()
             .init_resource::<CameraFocusState>()
+            .init_resource::<ManeuverDragState>()
             .init_resource::<AudioCueQueue>();
     }
 }

@@ -2271,12 +2271,12 @@ fn spawn_drag_ghost(
     } else {
         Vec4::from_array(style.accent_color)
     };
-    let mat = assets.materials.add(PartMaterial {
-        base_color: base,
-        accent_color: accent,
-        flags: Vec4::new(2.0, 1.0, 1.0, 0.0),
-        thermal: Vec4::new(0.0, 1.0, pose.style_id, 0.0),
-    });
+    let mut ghost_mat = PartMaterial::for_part(spec, style, true);
+    ghost_mat.base_color = base;
+    ghost_mat.accent_color = accent;
+    ghost_mat.flags = Vec4::new(2.0, 1.0, 1.0, 0.0);
+    ghost_mat.thermal = Vec4::new(0.0, 1.0, pose.style_id, 0.0);
+    let mat = assets.materials.add(ghost_mat);
 
     commands.spawn((
         EditorEntity,

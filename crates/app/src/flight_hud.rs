@@ -1023,7 +1023,7 @@ pub fn spawn_flight_hud_ui(
              [A/D] Steer  [T] SAS  [B] SAS Mode  [R] RCS  [H/N/Q/E] Translate\n\
              [M] Plan TLI  [U/J] Pro dV  [O/L] Rad dV  [I/K] Lead  [V] Clear\n\
              [./,] Warp  [P] Pause  [[]/[]] Vessel  [Tab] Focus  [F2] Touch Controls\n\
-             [F5] QuickSave  [F6/F7/F8] Save  [F9/F10] Load  [Esc] Flight Menu",
+             [F3] Debug Thermal/Aero Overlay  [F5] QuickSave  [F6-F8] Save  [F9-F10] Load  [Esc] Menu",
         ),
         TextFont::from_font_size(10.5),
         TextColor(Color::srgba(0.86, 0.90, 0.93, 0.98)),
@@ -2329,12 +2329,25 @@ fn format_flight_hud(flight: &FlightSimState, clock: &FlightClock) -> String {
     let stage = v.current_stage;
     let max_stage = v.max_stage + 1;
     let mass = v.total_mass_kg;
+    let debug_line = match flight.debug_overlay_mode {
+        1 => format!(
+            "\nDEBUG [F3]: TEMP RAMP | Peak {:.0} K | Flux {:.0} W/m^2",
+            v.peak_temperature_k(),
+            v.peak_heat_flux()
+        ),
+        2 => {
+            let areas = kepler_core::compute_part_aero_areas(v, &flight.world.bodies);
+            let total_area: f64 = areas.values().sum();
+            format!("\nDEBUG [F3]: AERO AREA | Total eff_area {total_area:.2} m^2")
+        }
+        _ => String::new(),
+    };
     format!(
         "{primary}\n\
          MET {mission_elapsed:.1} s  |  e {ecc:.3}  |  Warp {warp_factor:.0}x {warp_mode}\n\
          Throttle {throttle:.0}%  |  Stage {stage}/{max_stage}  |  Mass {mass:.0} kg\n\
          {thermal_line}Chute {chute_str}\n\
-         {transfer_str}"
+         {transfer_str}{debug_line}"
     )
 }
 

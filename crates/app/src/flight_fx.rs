@@ -1,25 +1,25 @@
 //! @file `flight_fx.rs`
 //!
-//! @version 1.1.0
+//! @version 1.2.0
 //! @author `BleckWolf25`
 //! @license MIT
 //!
-//! @summary Parallax starfield, launchpad gantry tower, and staging/impact particle bursts
+//! @summary Catalog starfield + HDR Sun sky quad, launchpad gantry tower, and staging/impact bursts
 //!
 //! @description
-//! Spawns a deterministic parallax starfield across all zoom scales, renders a procedural
-//! launchpad apron and gantry tower at Kepler Prime's north pole, and drives transient glowing
-//! shockwave rings and spark/dust particles using flat emissive material pass (style ID 99).
+//! Spawns an HDR starfield sky pass backed by a precomputed constellation/magnitude catalog texture
+//! and HDR Sun disk, renders a procedural launchpad apron and gantry tower at the primary body's
+//! north pole, and drives transient glowing shockwave rings and spark/dust particles.
 //!
 //! @since 21/11/2026
-//! @updated 21/11/2026
+//! @updated 08/12/2026
 
 // ---------- IMPORTS
 
 use crate::camera::CameraZoomState;
 use crate::flight::FlightSimState;
 use crate::procedural_mesh::{build_quad_mesh, build_ring_mesh};
-use crate::shaders::PartMaterial;
+use crate::shaders::{PartMaterial, StarfieldMaterial, build_star_catalog_image};
 use crate::state::{FloatingOrigin, world_to_render_vec2};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -27,21 +27,13 @@ use kepler_core::{DVec2, KEPLER_PRIME_RADIUS_M, SplitMix64};
 
 // ---------- CONSTANTS
 
-const STAR_COUNT: usize = 135;
-const STAR_WRAP_W: f32 = 2_400.0;
-const STAR_WRAP_H: f32 = 1_500.0;
-
 // ---------- TYPES
 
 #[derive(Component)]
 pub struct FlightFxMarker;
 
 #[derive(Component)]
-pub struct ParallaxStar {
-    base_pos: Vec2,
-    parallax: f32,
-    size_px: f32,
-}
+pub struct SkyBackgroundQuad;
 
 #[derive(Component)]
 pub struct LaunchpadStructure {
@@ -82,13 +74,21 @@ type BurstParticleQuery<'w, 's> = Query<
         &'static mut Transform,
         &'static MeshMaterial2d<PartMaterial>,
     ),
-    (Without<ParallaxStar>, Without<LaunchpadStructure>),
+    (Without<SkyBackgroundQuad>, Without<LaunchpadStructure>),
 >;
 
 #[derive(SystemParam)]
 #[allow(clippy::struct_field_names)]
 pub struct FxQueries<'w, 's> {
-    star_q: Query<'w, 's, (&'static ParallaxStar, &'static mut Transform)>,
+    sky_q: Query<
+        'w,
+        's,
+        (
+            &'static mut Transform,
+            &'static MeshMaterial2d<StarfieldMaterial>,
+        ),
+        With<SkyBackgroundQuad>,
+    >,
     pad_q: Query<
         'w,
         's,
@@ -97,7 +97,7 @@ pub struct FxQueries<'w, 's> {
             &'static mut Transform,
             &'static mut Visibility,
         ),
-        Without<ParallaxStar>,
+        Without<SkyBackgroundQuad>,
     >,
     burst_q: BurstParticleQuery<'w, 's>,
 }
@@ -108,6 +108,8 @@ pub fn spawn_environment_fx(
     commands: &mut Commands<'_, '_>,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<PartMaterial>,
+    star_mats: &mut Assets<StarfieldMaterial>,
+    images: &mut Assets<Image>,
 ) {
     let quad = meshes.add(build_quad_mesh(1.0, 1.0));
     let ring = meshes.add(build_ring_mesh(0.75, 1.0, 24));
@@ -116,43 +118,19 @@ pub fn spawn_environment_fx(
         ring: Some(ring),
     });
 
-    let mut random = SplitMix64::new(0xA572_0F1E_1D00_2026);
-    for _ in 0..STAR_COUNT {
-        let bx =
-            random.range_f64(-0.5 * f64::from(STAR_WRAP_W), 0.5 * f64::from(STAR_WRAP_W)) as f32;
-        let by =
-            random.range_f64(-0.5 * f64::from(STAR_WRAP_H), 0.5 * f64::from(STAR_WRAP_H)) as f32;
-        let layer = random.next_f64() as f32;
-        let parallax = 0.000_005 + layer * 0.000_022;
-        let size_px = 1.2 + layer * 1.9;
-        let tint = 0.65 + 0.35 * (random.next_f64() as f32);
-        let warm = random.next_f64() as f32;
-        let col = Vec4::new(
-            tint * (0.88 + 0.12 * warm),
-            tint * 0.94,
-            tint * (1.0 - 0.12 * warm),
-            0.55 + 0.40 * layer,
-        );
-
-        let mat = materials.add(PartMaterial {
-            base_color: col,
-            accent_color: col,
-            flags: Vec4::new(2.2, 0.0, 1.0, 0.0),
-            thermal: Vec4::new(0.0, 1.0, 99.0, 0.0),
-        });
-
-        commands.spawn((
-            FlightFxMarker,
-            ParallaxStar {
-                base_pos: Vec2::new(bx, by),
-                parallax,
-                size_px,
-            },
-            Mesh2d(quad.clone()),
-            MeshMaterial2d(mat),
-            Transform::from_xyz(bx, by, -12.0),
-        ));
-    }
+    let star_tex = images.add(build_star_catalog_image());
+    let star_mat = star_mats.add(StarfieldMaterial {
+        view_params: Vec4::new(0.0, 0.0, 1.0, 20.0),
+        sun_params: Vec4::new(-0.20, 0.0, 0.008, 0.0),
+        star_tex,
+    });
+    commands.spawn((
+        FlightFxMarker,
+        SkyBackgroundQuad,
+        Mesh2d(quad.clone()),
+        MeshMaterial2d(star_mat),
+        Transform::from_xyz(0.0, 0.0, -15.0).with_scale(Vec3::new(4000.0, 4000.0, 1.0)),
+    ));
 
     let pad_pieces = [
         (
@@ -175,19 +153,16 @@ pub fn spawn_environment_fx(
         ),
     ];
     for (offset, w, h, color) in pad_pieces {
-        let mat = materials.add(PartMaterial {
-            base_color: color,
-            accent_color: Vec4::new(1.0, 0.65, 0.2, 1.0),
-            flags: Vec4::new(1.4, 0.0, 1.0, 0.0),
-            thermal: Vec4::new(0.0, 1.0, 99.0, 0.0),
-        });
+        let mut mat = PartMaterial::flat_fx(color, 1.4);
+        mat.accent_color = Vec4::new(1.0, 0.65, 0.2, 1.0);
+        let mat_h = materials.add(mat);
         commands.spawn((
             FlightFxMarker,
             LaunchpadStructure {
                 local_offset_m: offset,
             },
             Mesh2d(quad.clone()),
-            MeshMaterial2d(mat),
+            MeshMaterial2d(mat_h),
             Transform::from_xyz(0.0, 0.0, -2.5).with_scale(Vec3::new(w, h, 1.0)),
         ));
     }
@@ -200,12 +175,7 @@ pub fn spawn_burst_ring_and_sparks(
     spec: BurstSpec,
 ) {
     if let Some(ring_mesh) = &cache.ring {
-        let mat = materials.add(PartMaterial {
-            base_color: spec.color,
-            accent_color: spec.color,
-            flags: Vec4::new(2.8, 0.0, 1.0, 0.0),
-            thermal: Vec4::new(0.0, 1.0, 99.0, 0.0),
-        });
+        let mat = materials.add(PartMaterial::flat_fx(spec.color, 2.8));
         commands.spawn((
             FlightFxMarker,
             BurstParticle {
@@ -229,12 +199,7 @@ pub fn spawn_burst_ring_and_sparks(
             let ang = rng.range_f64(0.0, core::f64::consts::TAU);
             let spd = rng.range_f64(6.0, 26.0);
             let vel = spec.base_vel + DVec2::new(ang.cos(), ang.sin()) * spd;
-            let mat = materials.add(PartMaterial {
-                base_color: spec.color,
-                accent_color: spec.color,
-                flags: Vec4::new(2.5, 0.0, 1.0, 0.0),
-                thermal: Vec4::new(0.0, 1.0, 99.0, 0.0),
-            });
+            let mat = materials.add(PartMaterial::flat_fx(spec.color, 2.5));
             commands.spawn((
                 FlightFxMarker,
                 BurstParticle {
@@ -262,23 +227,46 @@ pub fn update_environment_and_particles(
     flight: Res<'_, FlightSimState>,
     mut fx: FxQueries<'_, '_>,
     mut materials: ResMut<'_, Assets<PartMaterial>>,
+    mut star_mats: ResMut<'_, Assets<StarfieldMaterial>>,
 ) {
     let ortho_scale = zoom.log_scale.exp();
+    let sky_span = (ortho_scale * 3400.0).clamp(600.0, 65_000_000.0);
+    let sun_dir = flight.world.sun.map_or(Vec2::new(-1.0, 0.0), |s| {
+        let d = (s.pos_world - origin.origin_m).normalize_or_zero();
+        Vec2::new(d.x as f32, d.y as f32)
+    });
+    let sun_lum = flight.world.sun.map_or(20.0, |s| s.luminance);
 
-    for (star, mut tf) in &mut fx.star_q {
-        let sx = (star.base_pos.x - (origin.origin_m.x as f32) * star.parallax + 0.5 * STAR_WRAP_W)
-            .rem_euclid(STAR_WRAP_W)
-            - 0.5 * STAR_WRAP_W;
-        let sy = (star.base_pos.y - (origin.origin_m.y as f32) * star.parallax + 0.5 * STAR_WRAP_H)
-            .rem_euclid(STAR_WRAP_H)
-            - 0.5 * STAR_WRAP_H;
-        tf.translation.x = sx * ortho_scale;
-        tf.translation.y = sy * ortho_scale;
-        tf.scale = Vec3::splat(star.size_px * ortho_scale);
+    for (mut tf, mat_h) in &mut fx.sky_q {
+        tf.translation.x = 0.0;
+        tf.translation.y = 0.0;
+        tf.scale = Vec3::new(sky_span, sky_span, 1.0);
+        if let Some(mut mat) = star_mats.get_mut(&mat_h.0) {
+            let parallax = 1.8e-8_f64;
+            mat.view_params = Vec4::new(
+                (origin.origin_m.x * parallax).rem_euclid(1.0) as f32,
+                (origin.origin_m.y * parallax).rem_euclid(1.0) as f32,
+                0.85,
+                sun_lum,
+            );
+            // Place Sun disk on the celestial backdrop along sun_dir (inside visible frame)
+            mat.sun_params = Vec4::new(
+                sun_dir.x * 0.21,
+                sun_dir.y * 0.13,
+                0.006,
+                time.elapsed_secs(),
+            );
+        }
     }
 
-    let p_pos = flight.world.bodies.first().map_or(DVec2::ZERO, |b| b.pos);
-    let pole_world = p_pos + DVec2::new(0.0, KEPLER_PRIME_RADIUS_M);
+    let (p_pos, p_radius) = flight
+        .world
+        .bodies
+        .first()
+        .map_or((DVec2::ZERO, KEPLER_PRIME_RADIUS_M), |b| {
+            (b.pos, b.radius_m)
+        });
+    let pole_world = p_pos + DVec2::new(0.0, p_radius);
     let near_pad = pole_world.distance(origin.origin_m) < 40_000.0;
     for (pad, mut tf, mut vis) in &mut fx.pad_q {
         if near_pad {

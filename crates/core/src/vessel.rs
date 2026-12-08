@@ -71,6 +71,7 @@ pub struct PartState {
     pub chute_deployed: bool,
     pub temperature_k: f64,
     pub heat_flux_w_m2: f64,
+    pub shield_occlusion: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -186,6 +187,7 @@ impl PartState {
             chute_deployed: false,
             temperature_k: AMBIENT_TEMP_K,
             heat_flux_w_m2: 0.0,
+            shield_occlusion: 0.0,
         }
     }
 

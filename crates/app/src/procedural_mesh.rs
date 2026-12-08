@@ -196,8 +196,61 @@ fn build_stacked_strip_mesh(rings: &[(f32, f32)], total_h: f32) -> Mesh {
     assemble_2d_mesh(positions, uvs, indices)
 }
 
+/// Builds a screen/world-space thick ribbon mesh along `points` with arc UV `u in [0, 1]`
+/// and cross-section UV `v in [0, 1]` for `TrajectoryMaterial`.
+#[must_use]
+pub fn build_trajectory_ribbon_mesh(
+    points: &[kepler_core::DVec2],
+    origin: crate::state::FloatingOrigin,
+    half_width_m: f32,
+) -> Mesh {
+    if points.len() < 2 {
+        return assemble_2d_mesh(Vec::new(), Vec::new(), Vec::new());
+    }
+    let hw = half_width_m.max(0.1);
+    let n = points.len();
+    let mut positions = Vec::with_capacity(n * 2);
+    let mut uvs = Vec::with_capacity(n * 2);
+    let mut indices = Vec::with_capacity((n - 1) * 6);
+
+    let render_pts: Vec<Vec2> = points
+        .iter()
+        .map(|&p| crate::state::world_to_render_vec2(p, origin))
+        .collect();
+
+    for i in 0..n {
+        let prev = render_pts[i.saturating_sub(1)];
+        let next = render_pts[(i + 1).min(n - 1)];
+        let tangent = (next - prev).normalize_or_zero();
+        let perp = if tangent.length_squared() > 1.0e-6 {
+            Vec2::new(-tangent.y, tangent.x)
+        } else {
+            Vec2::Y
+        };
+        let p = render_pts[i];
+        let t = i as f32 / (n - 1) as f32;
+        positions.push([p.x + perp.x * hw, p.y + perp.y * hw, 0.0]);
+        uvs.push([t, 0.0]);
+        positions.push([p.x - perp.x * hw, p.y - perp.y * hw, 0.0]);
+        uvs.push([t, 1.0]);
+    }
+
+    for i in 0..(n - 1) {
+        let b = (i * 2) as u32;
+        indices.push(b);
+        indices.push(b + 1);
+        indices.push(b + 3);
+        indices.push(b);
+        indices.push(b + 3);
+        indices.push(b + 2);
+    }
+
+    assemble_2d_mesh(positions, uvs, indices)
+}
+
 fn build_rounded_rect_mesh(w: f32, h: f32, radius: f32) -> Mesh {
-    let r = radius.min(w * 0.45).min(h * 0.45).max(0.01);
+    // Enforce >= 1.5 cm minimum bevel even on small parts so edges catch specular highlights
+    let r = radius.max(0.015).min(w * 0.45).min(h * 0.45).max(0.01);
     let hw = w * 0.5;
     let hh = h * 0.5;
     let ix = hw - r;
@@ -290,21 +343,25 @@ fn build_fin_mesh(root_chord: f32, tip_chord: f32, span: f32, sweep: f32, mirror
     let inv_w = 1.0 / span.max(0.05);
     let inv_h = 1.0 / root_chord.max(0.05);
     let sx = if mirrored { -1.0 } else { 1.0 };
+    let bevel = (span.min(tip_chord) * 0.06).max(0.012);
 
+    // 6-vertex beveled delta fin (chamfered leading/trailing tip corners)
     let pts = [
         [sx * hx, hy, 0.0],
         [sx * hx, -hy, 0.0],
-        [-sx * hx, tip_bot, 0.0],
-        [-sx * hx, tip_top, 0.0],
+        [-sx * (hx - bevel), tip_bot, 0.0],
+        [-sx * hx, tip_bot + bevel, 0.0],
+        [-sx * hx, tip_top - bevel, 0.0],
+        [-sx * (hx - bevel), tip_top, 0.0],
     ];
     let uvs = pts
         .iter()
         .map(|p| [p[0] * inv_w + 0.5, p[1] * inv_h + 0.5])
         .collect();
     let indices = if mirrored {
-        vec![0, 1, 2, 0, 2, 3]
+        vec![0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5]
     } else {
-        vec![0, 2, 1, 0, 3, 2]
+        vec![0, 2, 1, 0, 3, 2, 0, 4, 3, 0, 5, 4]
     };
     assemble_2d_mesh(pts.to_vec(), uvs, indices)
 }

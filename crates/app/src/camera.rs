@@ -18,7 +18,7 @@
 
 // ---------- IMPORTS
 
-use crate::state::{CameraFocusState, CameraFocusTarget, GameMode};
+use crate::state::{CameraFocusState, CameraFocusTarget, GameMode, ManeuverDragState};
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::ecs::system::SystemParam;
 use bevy::input::mouse::{MouseMotion, MouseScrollUnit, MouseWheel};
@@ -56,7 +56,11 @@ struct CameraInput<'w, 's> {
     motion: MessageReader<'w, 's, MouseMotion>,
     hover_map: Res<'w, HoverMap>,
     ui_nodes: Query<'w, 's, Option<&'static Pickable>, With<Node>>,
+    maneuver_drag: Res<'w, ManeuverDragState>,
 }
+
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CameraControlSet;
 
 pub struct FloatingCameraPlugin;
 
@@ -177,10 +181,11 @@ fn update_camera_zoom_and_pan(
     // Right/middle drag pans everywhere; in flight the left button also drags the view
     // (the editor reserves left-drag for parts and uses its own empty-space panning).
     if input.mouse_buttons.just_pressed(MouseButton::Left) {
-        *left_pan_armed = !over_ui;
+        *left_pan_armed = !over_ui && input.maneuver_drag.active_axis.is_none();
     }
     let flight_left_pan = matches!(input.mode.get(), GameMode::Flight)
         && *left_pan_armed
+        && input.maneuver_drag.active_axis.is_none()
         && input.mouse_buttons.pressed(MouseButton::Left);
     let right_or_middle = !over_ui
         && (input.mouse_buttons.pressed(MouseButton::Right)
@@ -239,7 +244,7 @@ impl Plugin for FloatingCameraPlugin {
             .add_systems(Startup, spawn_main_camera)
             .add_systems(OnEnter(GameMode::Editor), on_enter_editor)
             .add_systems(OnEnter(GameMode::Flight), on_enter_flight)
-            .add_systems(Update, update_camera_zoom_and_pan);
+            .add_systems(Update, update_camera_zoom_and_pan.in_set(CameraControlSet));
     }
 }
 

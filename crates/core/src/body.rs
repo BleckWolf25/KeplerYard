@@ -1,6 +1,6 @@
 //! @file body.rs
 //!
-//! @version 1.5.0
+//! @version 1.5.1
 //! @author BleckWolf25
 //! @license MIT
 //!
@@ -12,7 +12,7 @@
 //! calculations, two-body osculating orbital elements, and analytical Hohmann transfer planners.
 //!
 //! @since 21/11/2026
-//! @updated 22/11/2026
+//! @updated 08/12/2026
 // The project header uses bare author metadata rather than doc-markdown code formatting.
 #![allow(clippy::doc_markdown)]
 // ---------- IMPORTS
@@ -43,6 +43,18 @@ pub const DRY_AIR_HEAT_CAPACITY_RATIO: f64 = 1.4;
 
 /// Sea-level reference temperature for the first atmospheric-state approximation (K).
 pub const SEA_LEVEL_STANDARD_TEMP_K: f64 = 288.15;
+
+/// Tropospheric lapse rate (K/m). Standard atmosphere is -6.5e-3 K/m.
+pub const TROPOSPHERE_LAPSE_RATE_K_PER_M: f64 = -6.5e-3;
+
+/// Tropopause altitude (m).
+pub const TROPOPAUSE_ALTITUDE_M: f64 = 11_000.0;
+
+/// Stratopause altitude (m).
+pub const STRATOPAUSE_ALTITUDE_M: f64 = 20_000.0;
+
+/// Crude stratosphere warming rate (K/m).
+pub const STRATOSPHERE_WARMING_K_PER_M: f64 = 1.5e-3;
 
 /// Mean Earth radius (m).
 pub const EARTH_RADIUS_M: f64 = 6_371_000.0;
@@ -149,18 +161,42 @@ impl AtmosphereParams {
         self.sea_level_density_kg_m3 * (-h / self.scale_height_m).exp()
     }
 
+    /// Piecewise temperature profile: linear lapse -> isothermal -> stratosphere warming.
+    #[must_use]
+    pub fn temperature_at(&self, altitude_m: f64) -> f64 {
+        let h = altitude_m.max(0.0);
+        if h >= self.max_altitude_m {
+            return 0.0;
+        }
+        if h <= TROPOPAUSE_ALTITUDE_M {
+            SEA_LEVEL_STANDARD_TEMP_K + TROPOSPHERE_LAPSE_RATE_K_PER_M * h
+        } else if h <= STRATOPAUSE_ALTITUDE_M {
+            SEA_LEVEL_STANDARD_TEMP_K + TROPOSPHERE_LAPSE_RATE_K_PER_M * TROPOPAUSE_ALTITUDE_M
+        } else {
+            let t_tropopause =
+                SEA_LEVEL_STANDARD_TEMP_K + TROPOSPHERE_LAPSE_RATE_K_PER_M * TROPOPAUSE_ALTITUDE_M;
+            t_tropopause + STRATOSPHERE_WARMING_K_PER_M * (h - STRATOPAUSE_ALTITUDE_M)
+        }
+    }
+
     /// Returns density, pressure, temperature, and speed of sound at altitude.
     #[must_use]
     pub fn state_at(&self, altitude_m: f64) -> AtmosphericState {
         let density_kg_m3 = self.density_at(altitude_m);
-        let temperature_k = if altitude_m <= self.max_altitude_m {
-            SEA_LEVEL_STANDARD_TEMP_K
-        } else {
-            0.0
-        };
+        if density_kg_m3 <= 0.0 {
+            return AtmosphericState {
+                density_kg_m3: 0.0,
+                pressure_pa: 0.0,
+                temperature_k: 0.0,
+                speed_of_sound_m_s: 0.0,
+            };
+        }
+        let temperature_k = self.temperature_at(altitude_m);
         let pressure_pa = density_kg_m3 * DRY_AIR_GAS_CONSTANT_J_KGK * temperature_k;
         let speed_of_sound_m_s =
-            (DRY_AIR_HEAT_CAPACITY_RATIO * DRY_AIR_GAS_CONSTANT_J_KGK * temperature_k).sqrt();
+            (DRY_AIR_HEAT_CAPACITY_RATIO * DRY_AIR_GAS_CONSTANT_J_KGK * temperature_k)
+                .max(0.0)
+                .sqrt();
 
         AtmosphericState {
             density_kg_m3,
@@ -585,6 +621,27 @@ mod tests {
         assert!((state.temperature_k - 288.15).abs() < 1.0e-12);
         assert!((state.pressure_pa - 101_325.0).abs() < 500.0);
         assert!((state.speed_of_sound_m_s - 340.294).abs() < 0.1);
+    }
+
+    #[test]
+    fn atmosphere_temperature_follows_lapse_rate() {
+        let atmo = AtmosphereParams {
+            sea_level_density_kg_m3: 1.225,
+            scale_height_m: 5_600.0,
+            max_altitude_m: 70_000.0,
+        };
+        let t5k = atmo.state_at(5_000.0).temperature_k;
+        let t10k = atmo.state_at(10_000.0).temperature_k;
+        assert!((t5k - (288.15 - 6.5e-3 * 5_000.0)).abs() < 1.0e-9);
+        assert!((t10k - (288.15 - 6.5e-3 * 10_000.0)).abs() < 1.0e-9);
+        assert!(
+            atmo.state_at(30_000.0).speed_of_sound_m_s > atmo.state_at(10_000.0).speed_of_sound_m_s
+        );
+
+        let vacuum = atmo.state_at(70_001.0);
+        assert_eq!(vacuum.density_kg_m3, 0.0);
+        assert_eq!(vacuum.temperature_k, 0.0);
+        assert_eq!(vacuum.speed_of_sound_m_s, 0.0);
     }
 
     #[test]

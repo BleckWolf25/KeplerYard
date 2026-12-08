@@ -5,6 +5,10 @@ struct PartMaterialUniforms {
     accent_color: vec4<f32>,
     flags: vec4<f32>,
     thermal: vec4<f32>,
+    pbr_params: vec4<f32>,
+    sun_dir: vec4<f32>,
+    sun_color: vec4<f32>,
+    ambient_sh: array<vec4<f32>, 9>,
 };
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> u: PartMaterialUniforms;
@@ -15,12 +19,85 @@ fn hash12(p: vec2<f32>) -> f32 {
     return fract((p3.x + p3.y) * d);
 }
 
+fn hash3(p: vec3<f32>) -> f32 {
+    return fract(sin(dot(p, vec3<f32>(127.1, 311.7, 74.7))) * 43758.5453);
+}
+
+fn vnoise(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let s = f * f * (3.0 - 2.0 * f);
+    let a = mix(hash3(i), hash3(i + vec3<f32>(1.0, 0.0, 0.0)), s.x);
+    let b = mix(hash3(i + vec3<f32>(0.0, 1.0, 0.0)), hash3(i + vec3<f32>(1.0, 1.0, 0.0)), s.x);
+    let c = mix(hash3(i + vec3<f32>(0.0, 0.0, 1.0)), hash3(i + vec3<f32>(1.0, 0.0, 1.0)), s.x);
+    let d = mix(hash3(i + vec3<f32>(0.0, 1.0, 1.0)), hash3(i + vec3<f32>(1.0, 1.0, 1.0)), s.x);
+    return mix(mix(a, b, s.y), mix(c, d, s.y), s.z);
+}
+
+fn triplanar_panel(p: vec3<f32>, n: vec3<f32>) -> f32 {
+    let nx = vnoise(p.yzx * 12.0);
+    let ny = vnoise(p.xzy * 12.0);
+    let nz = vnoise(p.xyz * 12.0);
+    let w = abs(n);
+    return (nx * w.x + ny * w.y + nz * w.z) / max(w.x + w.y + w.z, 1.0e-5);
+}
+
+// Full 9-band SH9 spherical-harmonic irradiance evaluation (L0 + L1 + L2)
+fn sh_eval(sh: array<vec4<f32>, 9>, n: vec3<f32>) -> vec3<f32> {
+    let res = sh[0].rgb
+        + sh[1].rgb * n.y
+        + sh[2].rgb * n.z
+        + sh[3].rgb * n.x
+        + sh[4].rgb * (n.x * n.y)
+        + sh[5].rgb * (n.y * n.z)
+        + sh[6].rgb * (3.0 * n.z * n.z - 1.0)
+        + sh[7].rgb * (n.x * n.z)
+        + sh[8].rgb * (n.x * n.x - n.y * n.y);
+    return max(res, vec3<f32>(0.0));
+}
+
+fn ggx_specular(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, rough: f32) -> f32 {
+    let h = normalize(v + l);
+    let a = rough * rough;
+    let a2 = a * a;
+    let noh = max(dot(n, h), 0.0);
+    let nov = max(dot(n, v), 0.001);
+    let nol = max(dot(n, l), 0.001);
+    let denom = noh * noh * (a2 - 1.0) + 1.0;
+    let d = a2 / max(3.14159265 * denom * denom, 1.0e-5);
+    let k = a * 0.5;
+    let g = (nov / (nov * (1.0 - k) + k)) * (nol / (nol * (1.0 - k) + k));
+    return d * g / (4.0 * nov * nol + 1.0e-4);
+}
+
+fn temp_emissive(temp_k: f32) -> vec3<f32> {
+    if temp_k < 500.0 {
+        return vec3<f32>(0.0);
+    }
+    let t = clamp((temp_k - 500.0) / 1500.0, 0.0, 1.0);
+    return mix(vec3<f32>(0.6, 0.1, 0.0), vec3<f32>(3.0, 2.4, 1.4), t) * t;
+}
+
+fn debug_ramp(t: f32) -> vec3<f32> {
+    let x = clamp(t, 0.0, 1.0);
+    let c0 = vec3<f32>(0.10, 0.35, 0.95);
+    let c1 = vec3<f32>(0.15, 0.85, 0.55);
+    let c2 = vec3<f32>(1.00, 0.78, 0.12);
+    let c3 = vec3<f32>(1.25, 0.22, 0.12);
+    if x < 0.33 {
+        return mix(c0, c1, x / 0.33);
+    } else if x < 0.66 {
+        return mix(c1, c2, (x - 0.33) / 0.33);
+    }
+    return mix(c2, c3, (x - 0.66) / 0.34);
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let uv = in.uv;
     let style = i32(round(u.thermal.z));
 
-    // FX / starfield / pad flat emissive pass (style 99)
+    // FX / starfield / moon-ghost / pad flat emissive pass (style >= 90)
     if style >= 90 {
         let rim_fx = 0.85 + 0.15 * (1.0 - abs(uv.x - 0.5) * 2.0);
         return vec4<f32>(u.base_color.rgb * rim_fx * max(u.flags.x * 0.65, 1.0), u.base_color.a);
@@ -36,151 +113,165 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(shaded, u.base_color.a);
     }
 
-    // 3D cylindrical normal & directional metallic lighting
+    // Debug visualization modes (F3): 1 = Temperature ramp, 2 = Effective drag area
+    let debug_mode = i32(round(u.pbr_params.w));
+    if debug_mode == 1 {
+        let temp_t = clamp((u.sun_color.w - 293.15) / 1400.0, 0.0, 1.0);
+        let col = debug_ramp(temp_t);
+        let edge_shade = 0.72 + 0.28 * (1.0 - abs(uv.x - 0.5) * 1.4);
+        return vec4<f32>(col * edge_shade, u.base_color.a);
+    }
+    if debug_mode == 2 {
+        let area_t = clamp(u.pbr_params.z / 8.0, 0.0, 1.0);
+        let col = debug_ramp(area_t);
+        let band = 0.85 + 0.15 * step(0.5, fract(uv.y * 8.0));
+        return vec4<f32>(col * band, u.base_color.a);
+    }
+
+    // 3D cylindrical surface normal & PBR inputs
     let nx = clamp((uv.x - 0.5) * 2.0, -0.99, 0.99);
     let nz = sqrt(max(0.02, 1.0 - nx * nx));
-    let normal = normalize(vec3<f32>(nx, 0.12, nz));
-    let light_dir = normalize(vec3<f32>(-0.55, 0.35, 0.76));
+    let normal = normalize(vec3<f32>(nx, 0.10, nz));
     let view_dir = vec3<f32>(0.0, 0.0, 1.0);
-    let half_vec = normalize(light_dir + view_dir);
+    let light_dir = normalize(u.sun_dir.xyz + vec3<f32>(0.0, 0.0, 0.001));
+    let nol = max(dot(normal, light_dir), 0.0);
+    let sun_lit = u.sun_color.rgb * max(u.sun_dir.w, 0.0) * nol;
+    let amb = sh_eval(u.ambient_sh, normal);
+    let cyl_diff = 0.42 + 0.68 * nol + 0.12 * max(nx, 0.0);
 
-    let ndotl = max(dot(normal, light_dir), 0.0);
-    let cyl_diff = 0.42 + 0.68 * ndotl + 0.12 * max(nx, 0.0);
-    let spec = pow(max(dot(normal, half_vec), 0.0), 18.0) * 0.24;
+    let ablator_frac = clamp(u.thermal.y, 0.0, 1.0);
+    let metal = clamp(u.pbr_params.x, 0.0, 1.0);
+    let rough = clamp(u.pbr_params.y + (1.0 - ablator_frac) * 0.35, 0.08, 1.0);
     let edge_ao = smoothstep(1.0, 0.72, abs(nx));
-
     let micro = (hash12(floor(uv * vec2<f32>(28.0, 48.0))) - 0.5) * 0.035;
-    var rgb = (u.base_color.rgb + micro) * cyl_diff * (0.82 + 0.18 * edge_ao) + vec3<f32>(spec);
 
-    // Part-specific realistic aerospace detail
+    // Procedural hull-locked panel lines
+    let local_p = vec3<f32>(nx, uv.y * 2.0 - 1.0, nz);
+    let panel_n = triplanar_panel(local_p, normal);
+    let panel_line = smoothstep(0.025, 0.0, abs(panel_n - 0.5) - 0.45);
+    var albedo = (u.base_color.rgb + micro) * (0.82 + 0.18 * edge_ao) * mix(1.0, 0.78, panel_line * 0.6);
+    var emissive = vec3<f32>(0.0);
+
+    // Part-specific aerospace detail (modulates PBR albedo and emissive elements)
     if style == 0 {
-        // Fuel tanks: top/bottom weld collars, panel rings, stringers & propellant sight gauge
         let cap_mask = step(uv.y, 0.055) + step(0.945, uv.y);
-        rgb = mix(rgb, rgb * 0.52, clamp(cap_mask, 0.0, 1.0));
+        albedo = mix(albedo, albedo * 0.52, clamp(cap_mask, 0.0, 1.0));
 
         let ring = smoothstep(0.028, 0.0, abs(fract(uv.y * 4.0) - 0.5));
-        let stringer = sin(nx * 26.0) * 0.025;
-        rgb = rgb * (1.0 - ring * 0.28) + stringer;
+        let stringer = sin(nx * 26.0) * 0.022;
+        albedo = albedo * (1.0 - ring * 0.28) + stringer;
 
         let band = step(0.84, uv.y) * step(uv.y, 0.91);
-        rgb = mix(rgb, u.accent_color.rgb * cyl_diff, band * 0.85);
+        albedo = mix(albedo, u.accent_color.rgb, band * 0.85);
 
         let gauge = smoothstep(0.065, 0.025, abs(uv.x - 0.5)) * step(0.10, uv.y) * step(uv.y, 0.82);
         let fuel_ok = step(uv.y, clamp(0.10 + u.flags.z * 0.72, 0.10, 0.82));
-        let gauge_col = mix(vec3<f32>(0.12, 0.14, 0.18), u.accent_color.rgb * max(u.flags.x * 0.7, 1.0), fuel_ok);
-        rgb = mix(rgb, gauge_col, gauge * 0.88);
+        albedo = mix(albedo, vec3<f32>(0.10, 0.12, 0.16), gauge * 0.88);
+        emissive += u.accent_color.rgb * max(u.flags.x * 0.45, 0.8) * gauge * fuel_ok * 0.75;
     } else if style == 1 {
-        // Command pod: heat tiles, upper docking collar, lower skirt & tinted cockpit viewport
         let top_cap = step(0.86, uv.y);
         let bot_skirt = step(uv.y, 0.12);
-        rgb = mix(rgb, vec3<f32>(0.14, 0.16, 0.20) * cyl_diff, clamp(top_cap + bot_skirt, 0.0, 1.0));
+        albedo = mix(albedo, vec3<f32>(0.14, 0.16, 0.20), clamp(top_cap + bot_skirt, 0.0, 1.0));
 
         let seam_v = smoothstep(0.025, 0.0, abs(fract(uv.x * 4.0) - 0.5)) * 0.22;
         let seam_h = smoothstep(0.025, 0.0, abs(uv.y - 0.34)) * 0.28;
-        rgb *= (1.0 - seam_v - seam_h);
+        albedo *= (1.0 - seam_v - seam_h);
 
         let stripe = step(0.13, uv.y) * step(uv.y, 0.20);
-        rgb = mix(rgb, u.accent_color.rgb * cyl_diff, stripe * 0.82);
+        albedo = mix(albedo, u.accent_color.rgb, stripe * 0.82);
 
-        // Curved cockpit viewport window
         let win_p = (uv - vec2<f32>(0.5, 0.58)) * vec2<f32>(1.0, 1.35);
         let win_d = length(win_p);
         let frame = smoothstep(0.22, 0.19, win_d);
         let glass = smoothstep(0.16, 0.14, win_d);
         let glint = smoothstep(0.09, 0.02, length(win_p - vec2<f32>(-0.05, 0.04)));
-        let glass_col = vec3<f32>(0.06, 0.18, 0.28) + u.accent_color.rgb * (0.35 + 0.7 * glint);
-        rgb = mix(rgb, vec3<f32>(0.42, 0.46, 0.52) * cyl_diff, frame);
-        rgb = mix(rgb, glass_col, glass);
+        let glass_col = vec3<f32>(0.06, 0.18, 0.28);
+        albedo = mix(albedo, vec3<f32>(0.42, 0.46, 0.52), frame);
+        albedo = mix(albedo, glass_col, glass);
+        emissive += u.accent_color.rgb * (0.35 + 0.7 * glint) * glass;
     } else if style == 2 {
-        // Probe core: gold Kapton thermal foil center + dark structural rails + status LED
         let rail = step(uv.y, 0.20) + step(0.80, uv.y);
-        let foil = vec3<f32>(0.86, 0.64, 0.16) * (cyl_diff + spec * 1.4 + micro * 3.0);
-        rgb = mix(foil, vec3<f32>(0.18, 0.20, 0.25) * cyl_diff, clamp(rail, 0.0, 1.0));
+        let foil = vec3<f32>(0.86, 0.64, 0.16) * (1.0 + micro * 3.0);
+        albedo = mix(foil, vec3<f32>(0.18, 0.20, 0.25), clamp(rail, 0.0, 1.0));
         let led = smoothstep(0.08, 0.03, length((uv - vec2<f32>(0.5, 0.5)) * vec2<f32>(1.4, 1.0)));
-        rgb += u.accent_color.rgb * led * 2.2;
+        emissive += u.accent_color.rgb * led * 2.2;
     } else if style == 3 {
-        // Rocket engine: dark turbopump top + ribbed regenerative nozzle bell + throat glow
         let upper = step(0.66, uv.y);
         let hoops = 0.85 + 0.15 * sin(uv.y * 62.0);
         let soot = smoothstep(0.0, 0.14, uv.y);
-        let bell_col = rgb * hoops * mix(0.45, 1.0, soot);
-        let pump_col = vec3<f32>(0.14, 0.16, 0.20) * cyl_diff + vec3<f32>(spec * 0.8);
-        rgb = mix(bell_col, pump_col, upper);
+        let bell_col = albedo * hoops * mix(0.45, 1.0, soot);
+        let pump_col = vec3<f32>(0.14, 0.16, 0.20);
+        albedo = mix(bell_col, pump_col, upper);
 
         let pipe = smoothstep(0.045, 0.015, abs(uv.x - 0.28)) * step(0.58, uv.y);
-        rgb = mix(rgb, vec3<f32>(0.55, 0.58, 0.64) * cyl_diff, pipe * 0.75);
+        albedo = mix(albedo, vec3<f32>(0.55, 0.58, 0.64), pipe * 0.75);
 
         let eng_glow = clamp(u.thermal.w, 0.0, 1.0);
         let throat_mask = (1.0 - smoothstep(0.0, 0.58, uv.y)) * (1.0 - abs(nx) * 0.55);
-        rgb += vec3<f32>(1.0, 0.44, 0.10) * eng_glow * throat_mask * 2.3;
+        emissive += vec3<f32>(1.0, 0.44, 0.10) * eng_glow * throat_mask * 2.3;
     } else if style == 4 {
-        // SRB booster: conical top nose, segmented rings, hazard band & bottom nozzle skirt
         let is_noz = step(uv.y, 0.12);
         let is_nose = step(0.86, uv.y);
         let seg = smoothstep(0.025, 0.0, abs(fract(uv.y * 6.0) - 0.5));
-        rgb *= (1.0 - seg * 0.35);
+        albedo *= (1.0 - seg * 0.35);
 
         let roll_band = step(0.74, uv.y) * step(uv.y, 0.81) + step(0.16, uv.y) * step(uv.y, 0.21);
         let checker = step(0.5, fract(uv.x * 4.0));
-        let band_col = mix(u.accent_color.rgb, vec3<f32>(0.95, 0.95, 0.96), checker * 0.25) * cyl_diff;
-        rgb = mix(rgb, band_col, clamp(roll_band, 0.0, 1.0) * 0.9);
-        rgb = mix(rgb, vec3<f32>(0.76, 0.78, 0.82) * cyl_diff, is_nose * 0.7);
-        rgb = mix(rgb, vec3<f32>(0.18, 0.19, 0.22) * cyl_diff, is_noz);
-        rgb += vec3<f32>(1.0, 0.50, 0.14) * clamp(u.thermal.w, 0.0, 1.0) * is_noz * 2.0;
+        let band_col = mix(u.accent_color.rgb, vec3<f32>(0.95, 0.95, 0.96), checker * 0.25);
+        albedo = mix(albedo, band_col, clamp(roll_band, 0.0, 1.0) * 0.9);
+        albedo = mix(albedo, vec3<f32>(0.76, 0.78, 0.82), is_nose * 0.7);
+        albedo = mix(albedo, vec3<f32>(0.18, 0.19, 0.22), is_noz);
+        emissive += vec3<f32>(1.0, 0.50, 0.14) * clamp(u.thermal.w, 0.0, 1.0) * is_noz * 2.0;
     } else if style == 5 {
-        // Stack decoupler: dark collars + diagonal interstage truss + hazard chevron stripe
         let truss = smoothstep(0.18, 0.05, abs(fract(uv.x * 5.0 + uv.y * 2.0) - 0.5));
         let truss_b = smoothstep(0.18, 0.05, abs(fract(uv.x * 5.0 - uv.y * 2.0) - 0.5));
         let frame = step(uv.y, 0.18) + step(0.82, uv.y);
-        rgb = mix(rgb * 0.48, rgb * 1.1, clamp(truss + truss_b + frame, 0.0, 1.0));
+        albedo = mix(albedo * 0.48, albedo * 1.1, clamp(truss + truss_b + frame, 0.0, 1.0));
         let chev = step(0.5, fract(uv.x * 8.0 + uv.y * 2.0)) * step(0.36, uv.y) * step(uv.y, 0.64);
-        rgb = mix(rgb, u.accent_color.rgb * cyl_diff, chev * 0.88);
+        albedo = mix(albedo, u.accent_color.rgb, chev * 0.88);
     } else if style == 6 {
-        // Radial pylon decoupler: steel strut frame + yellow pyrotechnic bolt
         let bolt = step(0.38, uv.y) * step(uv.y, 0.62);
-        rgb = mix(rgb, u.accent_color.rgb * cyl_diff, bolt * 0.85);
+        albedo = mix(albedo, u.accent_color.rgb, bolt * 0.85);
     } else if style == 7 {
-        // Heat shield: ablative PICA-X tile dome + charring as ablator depletes
-        let ablator_frac = clamp(u.thermal.y, 0.0, 1.0);
         let tile = smoothstep(0.04, 0.0, abs(fract(uv.x * 6.0) - 0.5)) * 0.25;
         let char_col = mix(vec3<f32>(0.08, 0.07, 0.07), u.base_color.rgb, ablator_frac);
-        rgb = char_col * cyl_diff * (1.0 - tile);
+        albedo = char_col * (1.0 - tile);
         let rim_s = step(0.78, uv.y);
-        rgb = mix(rgb, u.accent_color.rgb * 0.65 * cyl_diff, rim_s * 0.5);
+        albedo = mix(albedo, u.accent_color.rgb * 0.65, rim_s * 0.5);
     } else if style == 8 {
-        // Aerodynamic fin: reinforced carbon-carbon leading edge + spar lines
-        let flat_shade = 0.72 + 0.28 * uv.y;
-        rgb = u.base_color.rgb * flat_shade;
         let leading = step(0.84, uv.y);
         let spar = smoothstep(0.03, 0.0, abs(uv.x - 0.5)) * 0.22;
-        rgb = mix(rgb, vec3<f32>(0.14, 0.15, 0.18), leading * 0.85) * (1.0 - spar);
+        albedo = mix(albedo, vec3<f32>(0.14, 0.15, 0.18), leading * 0.85) * (1.0 - spar);
         let trim = step(0.10, uv.y) * step(uv.y, 0.18);
-        rgb = mix(rgb, u.accent_color.rgb, trim * 0.75);
+        albedo = mix(albedo, u.accent_color.rgb, trim * 0.75);
     } else if style == 9 {
-        // Nosecone: bright aero alloy + metallic tip cap + accent ring
         let tip = step(0.86, uv.y);
         let ring = step(0.10, uv.y) * step(uv.y, 0.18);
-        rgb = mix(rgb, vec3<f32>(0.45, 0.48, 0.54) * cyl_diff, tip * 0.85);
-        rgb = mix(rgb, u.accent_color.rgb * cyl_diff, ring * 0.9);
+        albedo = mix(albedo, vec3<f32>(0.45, 0.48, 0.54), tip * 0.85);
+        albedo = mix(albedo, u.accent_color.rgb, ring * 0.9);
     } else if style == 10 {
-        // Parachute canister: high-vis fiberglass dome + deployment cross strap
         let strap = smoothstep(0.08, 0.02, abs(uv.x - 0.5)) + step(uv.y, 0.16);
-        rgb = mix(rgb, u.accent_color.rgb * cyl_diff, clamp(strap, 0.0, 1.0) * 0.80);
+        albedo = mix(albedo, u.accent_color.rgb, clamp(strap, 0.0, 1.0) * 0.80);
     } else if style == 11 {
-        // Landing strut: dark shock cylinder + bright chrome piston + titanium footpad
-        let flat = 0.78 + 0.22 * (1.0 - abs(nx) * 0.5);
         let foot = step(uv.y, 0.16);
         let piston = step(0.16, uv.y) * step(uv.y, 0.46);
-        rgb = u.base_color.rgb * flat;
-        rgb = mix(rgb, vec3<f32>(0.78, 0.82, 0.88) * flat, piston * 0.85);
-        rgb = mix(rgb, vec3<f32>(0.20, 0.22, 0.26) * flat, foot);
+        albedo = mix(albedo, vec3<f32>(0.78, 0.82, 0.88), piston * 0.85);
+        albedo = mix(albedo, vec3<f32>(0.20, 0.22, 0.26), foot);
     } else if style == 12 {
-        // RCS block: thermal blanket + dark thruster ports
         let port = smoothstep(0.12, 0.05, length(uv - vec2<f32>(0.5, 0.5)));
-        rgb = mix(rgb, vec3<f32>(0.10, 0.12, 0.15), port * 0.9);
+        albedo = mix(albedo, vec3<f32>(0.10, 0.12, 0.15), port * 0.9);
         let trim = step(0.78, uv.y);
-        rgb = mix(rgb, u.accent_color.rgb * cyl_diff, trim * 0.75);
+        albedo = mix(albedo, u.accent_color.rgb, trim * 0.75);
     }
+
+    // Subtle global ablator/soot charring on heated parts
+    albedo *= mix(0.45, 1.0, ablator_frac);
+
+    // Cook-Torrance GGX PBR + SH9 ambient
+    let f0 = mix(vec3<f32>(0.04), albedo, metal);
+    let spec = ggx_specular(normal, view_dir, light_dir, rough) * f0;
+    let diff = albedo * (1.0 - metal) / 3.14159265;
+    var rgb = (diff + spec) * sun_lit + amb * albedo + albedo * (cyl_diff * 0.06) + emissive;
 
     // VAB Selection Highlight Pulse (u.flags.y)
     let edge_y = abs(uv.y - 0.5) * 2.0;
@@ -189,8 +280,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let highlight = clamp(u.flags.y, 0.0, 1.0);
     rgb += vec3<f32>(1.0, 0.68, 0.26) * rim * highlight * 1.9 * pulse;
 
-    // Flight Reentry Incandescent Heating (u.thermal.x)
+    // Flight Reentry Incandescent Heating (u.sun_color.w = temperature_k, u.thermal.x = heat_ratio)
     let heat = clamp(u.thermal.x, 0.0, 1.0);
+    let rim_mask = smoothstep(0.55, 0.98, max(abs(nx), edge_y));
+    rgb += temp_emissive(u.sun_color.w) * (0.45 + 1.4 * rim_mask);
     if heat > 0.01 {
         let hot_low = vec3<f32>(0.95, 0.16, 0.02);
         let hot_mid = vec3<f32>(1.00, 0.54, 0.08);
@@ -200,8 +293,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             hot_hi,
             smoothstep(0.55, 1.0, heat),
         );
-        let rim_mask = smoothstep(0.55, 0.98, max(abs(nx), edge_y));
-        rgb += heat_col * heat * (0.45 + 2.2 * rim_mask);
+        rgb += heat_col * heat * (0.35 + 1.6 * rim_mask);
     }
 
     return vec4<f32>(rgb, u.base_color.a);

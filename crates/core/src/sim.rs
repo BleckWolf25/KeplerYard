@@ -1,6 +1,6 @@
 //! @file sim.rs
 //!
-//! @version 1.5.1
+//! @version 1.5.2
 //! @author BleckWolf25
 //! @license MIT
 //!
@@ -14,7 +14,7 @@
 //! with part-level impact breakup, and trajectory + maneuver transfer prediction.
 //!
 //! @since 21/11/2026
-//! @updated 22/11/2026
+//! @updated 08/12/2026
 // The project header uses bare author metadata rather than doc-markdown code formatting.
 #![allow(clippy::doc_markdown)]
 
@@ -24,7 +24,9 @@ use crate::body::{
 };
 use crate::math::{DVec2, GRAV_CONSTANT, TAU_F64};
 use crate::parts::{PartKind, VesselBlueprint};
-use crate::vessel::{AMBIENT_TEMP_K, SasMode, SimError, StagingOutcome, Vessel, VesselId};
+use crate::vessel::{
+    AMBIENT_TEMP_K, PartState, SasMode, SimError, StagingOutcome, Vessel, VesselId,
+};
 use std::collections::HashMap;
 
 // ---------- CONSTANTS
@@ -64,6 +66,26 @@ pub enum SimStepEvent {
     ChuteDeployed { world_pos: DVec2 },
 }
 
+/// First-class star light source for directional lighting, eclipse checks, and sky rendering.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sun {
+    pub pos_world: DVec2,
+    pub radius_m: f64,
+    pub color_rgb: [f32; 3],
+    pub luminance: f32,
+}
+
+impl Default for Sun {
+    fn default() -> Self {
+        Self {
+            pos_world: DVec2::new(-3.0e9, 0.0),
+            radius_m: 6.96e8,
+            color_rgb: [1.0, 0.96, 0.90],
+            luminance: 20.0,
+        }
+    }
+}
+
 /// Complete deterministic world state containing celestial bodies and all vessels/debris.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SimWorld {
@@ -73,6 +95,7 @@ pub struct SimWorld {
     pub active_vessel_id: Option<VesselId>,
     pub next_vessel_id: VesselId,
     pub config: SimConfig,
+    pub sun: Option<Sun>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,6 +191,7 @@ impl SimWorld {
             active_vessel_id: None,
             next_vessel_id: 1,
             config: SimConfig::default(),
+            sun: None,
         }
     }
 
@@ -189,6 +213,7 @@ impl SimWorld {
         world.bodies.push(planet);
         world.vessels.push(vessel);
         world.active_vessel_id = Some(active_id);
+        world.sun = Some(Sun::default());
         Ok(world)
     }
 
@@ -215,6 +240,7 @@ impl SimWorld {
         world.bodies.push(moon);
         world.vessels.push(vessel);
         world.active_vessel_id = Some(active_id);
+        world.sun = Some(Sun::default());
         Ok(world)
     }
 
@@ -240,6 +266,7 @@ impl SimWorld {
         world.bodies.push(moon);
         world.vessels.push(vessel);
         world.active_vessel_id = Some(active_id);
+        world.sun = Some(Sun::default());
         Ok(world)
     }
 
@@ -1016,6 +1043,7 @@ impl SimWorld {
                 let size = part.spec.shape.bounding_size();
                 let mut q_in = base_flux * wake_factor * size.x.max(0.5);
                 part.heat_flux_w_m2 = q_in;
+                part.shield_occlusion = (1.0 - wake_factor).clamp(0.0, 1.0);
 
                 if matches!(part.spec.kind, PartKind::HeatShield(_))
                     && part.ablator_kg > 0.0
@@ -1258,14 +1286,20 @@ fn ambient_pressure_at(position: DVec2, bodies: &[CelestialBody]) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// Computes exponential atmospheric drag, nosecone drag relief, fin lift, and parachute drag.
-fn compute_vessel_aerodynamics(vessel: &Vessel, bodies: &[CelestialBody]) -> (DVec2, f64) {
-    let mut aero_force = DVec2::ZERO;
-    let mut aero_torque = 0.0;
+/// Effective drag area of a part at a given angle-of-attack.
+/// Shared by physics (`compute_vessel_aerodynamics`) and the render shaders
+/// so visual shock cones and debug overlays match physical drag.
+#[must_use]
+pub fn part_effective_area(part: &PartState, cos_aoa: f64, sin_aoa: f64, cap_mult: f64) -> f64 {
+    let size = part.spec.shape.bounding_size();
+    match part.spec.kind {
+        PartKind::Parachute(chute) if part.chute_deployed => chute.deployed_drag_area_m2,
+        PartKind::Fin(fin) => fin.lift_area_m2 * (0.15 + 0.85 * sin_aoa.abs()),
+        _ => size.x * cos_aoa.abs() * cap_mult + size.y * sin_aoa.abs(),
+    }
+}
 
-    let fwd_world = DVec2::Y.rotate(vessel.angle);
-    let right_world = DVec2::X.rotate(vessel.angle);
-
+fn nosecone_drag_multipliers(vessel: &Vessel) -> HashMap<u64, f64> {
     let mut capped_drag_mult: HashMap<u64, f64> = HashMap::new();
     for p in &vessel.parts {
         if let PartKind::NoseCone(nc) = p.spec.kind
@@ -1274,6 +1308,163 @@ fn compute_vessel_aerodynamics(vessel: &Vessel, bodies: &[CelestialBody]) -> (DV
             capped_drag_mult.insert(pid, (1.0 - nc.drag_reduction).clamp(0.35, 1.0));
         }
     }
+    capped_drag_mult
+}
+
+/// Computes the instantaneous effective aerodynamic drag area (m^2) for every part on `vessel`
+/// relative to the dominant body (falling back to axial zero-AoA area in vacuum).
+#[must_use]
+pub fn compute_part_aero_areas(vessel: &Vessel, bodies: &[CelestialBody]) -> HashMap<u64, f64> {
+    let mut areas = HashMap::with_capacity(vessel.parts.len());
+    let fwd_world = DVec2::Y.rotate(vessel.angle);
+    let capped_drag_mult = nosecone_drag_multipliers(vessel);
+    let dom = dominant_body(bodies, vessel.pos);
+    let v_vessel_rel = dom.map_or(vessel.vel, |b| vessel.vel - b.vel);
+
+    for part in &vessel.parts {
+        let r_world = (part.local_pos - vessel.com_local).rotate(vessel.angle);
+        let v_part = v_vessel_rel + r_world.perp() * vessel.angular_vel;
+        let speed = v_part.length();
+        let (cos_aoa, sin_aoa) = if speed > 1.0e-3 {
+            let v_hat = v_part / speed;
+            (fwd_world.dot(v_hat), fwd_world.cross(v_hat))
+        } else {
+            (1.0, 0.0)
+        };
+        let cap_mult = capped_drag_mult
+            .get(&part.instance_id)
+            .copied()
+            .unwrap_or(1.0);
+        areas.insert(
+            part.instance_id,
+            part_effective_area(part, cos_aoa, sin_aoa, cap_mult),
+        );
+    }
+    areas
+}
+
+/// Returns sun visibility (`0.0` in full umbra, `(0..1)` in limb penumbra, `1.0` lit)
+/// for `vessel_pos` against `body` when illuminated from `sun_pos`.
+#[must_use]
+pub fn sun_visibility(vessel_pos: DVec2, body: &CelestialBody, sun_pos: DVec2) -> f32 {
+    let to_sun = (sun_pos - vessel_pos).normalize_or_zero();
+    if to_sun.length_squared() <= 1.0e-12 {
+        return 1.0;
+    }
+    let to_body = body.pos - vessel_pos;
+    let t = to_sun.dot(to_body);
+    if t <= 0.0 {
+        return 1.0;
+    }
+    let closest = to_body - to_sun * t;
+    let r_sq = closest.length_squared();
+    let r_body = body.radius_m.max(1.0);
+    if r_sq < r_body * r_body {
+        0.0
+    } else {
+        let d = r_sq.sqrt();
+        let penumbra = 0.05 * r_body;
+        ((d - r_body) / penumbra).clamp(0.0, 1.0) as f32
+    }
+}
+
+/// Returns combined sun visibility (`0.0..=1.0`) occluded by any celestial body in `bodies`.
+#[must_use]
+pub fn sun_visibility_bodies(vessel_pos: DVec2, bodies: &[CelestialBody], sun_pos: DVec2) -> f32 {
+    bodies
+        .iter()
+        .map(|b| sun_visibility(vessel_pos, b, sun_pos))
+        .fold(1.0_f32, f32::min)
+}
+
+/// Accumulates a directional light `(dx, dy, dz)` with linear RGB irradiance into a 9-band SH9
+/// probe using Ramamoorthi & Hanrahan (2001) cosine-lobe convolution weights.
+fn accumulate_sh9_directional(sh: &mut [[f32; 4]; 9], dir: [f32; 3], color: [f32; 3]) {
+    // Cosine-lobe irradiance factors folded with SH basis normalization constants:
+    // L0: pi * 0.282095 = 0.886227
+    // L1: (2*pi/3) * 0.488603 = 1.023328
+    // L2: (pi/4) * Y_2m (premultiplied for direct dot evaluation in shader)
+    const C0: f32 = 0.886_227;
+    const C1: f32 = 1.023_328;
+    const C2_XY: f32 = 0.858_086; // (pi/4) * 1.092548
+    const C2_Z2: f32 = 0.247_708; // (pi/4) * 0.315392
+    const C2_X2Y2: f32 = 0.429_043; // (pi/4) * 0.546274
+
+    let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+    if len <= 1.0e-6 {
+        return;
+    }
+    let x = dir[0] / len;
+    let y = dir[1] / len;
+    let z = dir[2] / len;
+
+    let basis = [
+        C0,
+        C1 * y,
+        C1 * z,
+        C1 * x,
+        C2_XY * x * y,
+        C2_XY * y * z,
+        C2_Z2 * (3.0 * z * z - 1.0),
+        C2_XY * x * z,
+        C2_X2Y2 * (x * x - y * y),
+    ];
+
+    for (slot, w) in sh.iter_mut().zip(basis) {
+        slot[0] += color[0] * w;
+        slot[1] += color[1] * w;
+        slot[2] += color[2] * w;
+    }
+}
+
+/// Builds a full 9-band spherical-harmonic (L0 + L1 + L2) irradiance probe from the sunlit
+/// planet bounce, atmospheric sky scatter, and subtle orbital starlight floor.
+#[must_use]
+pub fn planet_ambient_sh(
+    planet_dir: DVec2,
+    sun_dir: DVec2,
+    planet_albedo: [f32; 3],
+    sky_tint: [f32; 3],
+    sun_vis: f32,
+) -> [[f32; 4]; 9] {
+    let mut sh = [[0.0_f32; 4]; 9];
+    let p_dir = planet_dir.normalize_or_zero();
+    let s_dir = sun_dir.normalize_or_zero();
+
+    // Planet dayside bounce (strongest when sun illuminates the sub-vessel planet hemisphere)
+    let planet_lit = ((-p_dir).dot(s_dir)).clamp(0.0, 1.0) as f32;
+    let bounce_scale = 0.04 + 0.52 * planet_lit * (0.25 + 0.75 * sun_vis);
+    let bounce_rgb = [
+        planet_albedo[0] * bounce_scale,
+        planet_albedo[1] * bounce_scale,
+        planet_albedo[2] * bounce_scale,
+    ];
+    accumulate_sh9_directional(&mut sh, [p_dir.x as f32, p_dir.y as f32, 0.25], bounce_rgb);
+
+    // Upper-hemisphere sky / twilight scatter from zenith (-planet_dir) and camera-facing fill (+Z)
+    let sky_scale = 0.05 + 0.34 * (0.20 + 0.80 * planet_lit) * (0.2 + 0.8 * sun_vis);
+    let sky_rgb = [
+        sky_tint[0] * sky_scale,
+        sky_tint[1] * sky_scale,
+        sky_tint[2] * sky_scale,
+    ];
+    accumulate_sh9_directional(&mut sh, [-p_dir.x as f32, -p_dir.y as f32, 0.45], sky_rgb);
+
+    // Subtle camera-side starlight / earthshine fill so dark silhouettes stay readable in shadow
+    let fill = [0.035, 0.042, 0.058];
+    accumulate_sh9_directional(&mut sh, [0.0, 0.0, 1.0], fill);
+
+    sh
+}
+
+/// Computes exponential atmospheric drag, nosecone drag relief, fin lift, and parachute drag.
+fn compute_vessel_aerodynamics(vessel: &Vessel, bodies: &[CelestialBody]) -> (DVec2, f64) {
+    let mut aero_force = DVec2::ZERO;
+    let mut aero_torque = 0.0;
+
+    let fwd_world = DVec2::Y.rotate(vessel.angle);
+    let right_world = DVec2::X.rotate(vessel.angle);
+    let capped_drag_mult = nosecone_drag_multipliers(vessel);
 
     for body in bodies {
         let Some(atmo) = body.atmosphere else {
@@ -1299,7 +1490,6 @@ fn compute_vessel_aerodynamics(vessel: &Vessel, bodies: &[CelestialBody]) -> (DV
             let v_hat = v_part / speed;
             let q_dyn = 0.5 * rho * speed * speed;
 
-            let size = part.spec.shape.bounding_size();
             let sin_aoa = fwd_world.cross(v_hat);
             let cos_aoa = fwd_world.dot(v_hat);
             let cap_mult = capped_drag_mult
@@ -1307,11 +1497,7 @@ fn compute_vessel_aerodynamics(vessel: &Vessel, bodies: &[CelestialBody]) -> (DV
                 .copied()
                 .unwrap_or(1.0);
 
-            let eff_area = match part.spec.kind {
-                PartKind::Parachute(chute) if part.chute_deployed => chute.deployed_drag_area_m2,
-                PartKind::Fin(fin) => fin.lift_area_m2 * (0.15 + 0.85 * sin_aoa.abs()),
-                _ => size.x * cos_aoa.abs() * cap_mult + size.y * sin_aoa.abs(),
-            };
+            let eff_area = part_effective_area(part, cos_aoa, sin_aoa, cap_mult);
 
             let eff_cd = match part.spec.kind {
                 PartKind::Parachute(_) if part.chute_deployed => 1.45,
@@ -1996,5 +2182,63 @@ mod tests {
             (coarse_error_m - reference_error_m).abs() < 1.0,
             "120 Hz={coarse_error_m:.3} m, 240 Hz={reference_error_m:.3} m"
         );
+    }
+
+    #[test]
+    fn sun_visibility_shadows_in_eclipse() {
+        let planet = CelestialBody::kepler_prime();
+        let sun_pos = DVec2::new(-3.0e9, 0.0);
+        let alt_r = planet.radius_m + 100_000.0;
+
+        // Anti-sun side (+X) should be in full umbra (0.0)
+        let dark_pos = DVec2::new(alt_r, 0.0);
+        assert_eq!(sun_visibility(dark_pos, &planet, sun_pos), 0.0);
+
+        // Lit side (-X) should have full sun visibility (1.0)
+        let lit_pos = DVec2::new(-alt_r, 0.0);
+        assert_eq!(sun_visibility(lit_pos, &planet, sun_pos), 1.0);
+
+        // Penumbra right outside the limb (+Y slightly past planet radius)
+        let limb_pos = DVec2::new(alt_r, planet.radius_m * 1.02);
+        let pen = sun_visibility(limb_pos, &planet, sun_pos);
+        assert!(
+            pen > 0.0 && pen < 1.0,
+            "expected penumbra in (0,1), got {pen}"
+        );
+    }
+
+    #[test]
+    fn part_effective_area_matches_orientation() {
+        let cat = default_part_catalog();
+        let mut bp = VesselBlueprint::new("AreaProbe");
+        bp.add_root("tank_large", 0);
+        let vessel = Vessel::from_blueprint(1, &bp, &cat).expect("valid tank");
+        let part = &vessel.parts[0];
+        let size = part.spec.shape.bounding_size();
+
+        let axial = part_effective_area(part, 1.0, 0.0, 1.0);
+        let broadside = part_effective_area(part, 0.0, 1.0, 1.0);
+        assert!((axial - size.x).abs() < 1.0e-12);
+        assert!((broadside - size.y).abs() < 1.0e-12);
+        assert!(broadside > axial);
+    }
+
+    #[test]
+    fn planet_ambient_sh_encodes_dayside_irradiance() {
+        let sh_lit = planet_ambient_sh(
+            DVec2::new(0.0, -1.0),
+            DVec2::new(0.0, 1.0),
+            [0.3, 0.5, 0.7],
+            [0.2, 0.4, 0.8],
+            1.0,
+        );
+        let sh_night = planet_ambient_sh(
+            DVec2::new(0.0, -1.0),
+            DVec2::new(0.0, -1.0),
+            [0.3, 0.5, 0.7],
+            [0.2, 0.4, 0.8],
+            0.0,
+        );
+        assert!(sh_lit[0][2] > sh_night[0][2]);
     }
 }

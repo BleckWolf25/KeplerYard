@@ -19,7 +19,7 @@
 
 // ---------- IMPORTS
 
-use crate::camera::{CameraZoomState, MainCamera};
+use crate::camera::{CameraZoomState, MainCamera, is_pointer_over_interactive_ui};
 use crate::flight_fx::{
     BurstSpec, FlightFxMarker, FxMeshCache, spawn_burst_ring_and_sparks, spawn_environment_fx,
     update_environment_and_particles,
@@ -32,22 +32,29 @@ use crate::flight_hud::{
 use crate::part_icons::PartIconRegistry;
 use crate::procedural_mesh::{
     build_deployed_chute_mesh, build_part_mesh, build_plume_quad, build_reentry_quad,
+    build_trajectory_ribbon_mesh,
 };
 use crate::save_io::{load_quicksave, load_quicksave_slot, save_quicksave, save_quicksave_slot};
-use crate::shaders::{AtmosphereMaterial, PartMaterial, PlumeMaterial, ReentryMaterial};
+use crate::shaders::{
+    AtmosphereMaterial, PartMaterial, PlumeMaterial, ReentryMaterial, StarfieldMaterial,
+    TrajectoryMaterial, build_airless_lut_image, build_transmittance_lut_image,
+};
 use crate::state::{
     ActiveBlueprint, ActiveLaunchSystem, AppSettings, AudioCue, AudioCueQueue, CameraFocusState,
-    CameraFocusTarget, FlightClock, FloatingOrigin, GameMode, LivePartCatalog,
-    PHYSICAL_WARP_MAX_INDEX, PendingFlightLoad, TIME_WARP_LEVELS, part_style_id,
+    CameraFocusTarget, FlightClock, FloatingOrigin, GameMode, LivePartCatalog, ManeuverDragState,
+    ManeuverHandleAxis, PHYSICAL_WARP_MAX_INDEX, PendingFlightLoad, TIME_WARP_LEVELS,
     world_to_render_vec2,
 };
 use bevy::ecs::system::SystemParam;
+use bevy::picking::Pickable;
+use bevy::picking::hover::HoverMap;
 use bevy::prelude::*;
 use bevy::ui::Pressed;
 use kepler_core::{
     ApsisKind, DVec2, ManeuverPlan, PartKind, PredictionOptions, SasMode, SimWorld,
     TrajectoryPrediction, TransferPlanEstimate, Vessel, VesselId, body::dominant_body,
-    compute_hohmann_transfer, sim::SimStepEvent,
+    compute_hohmann_transfer, compute_part_aero_areas, planet_ambient_sh, sim::SimStepEvent,
+    sun_visibility_bodies,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -89,6 +96,7 @@ pub struct FlightSimState {
     pub staging_count: u32,
     pub stage_requested: bool,
     pub throttle_override: Option<f64>,
+    pub debug_overlay_mode: u8,
     pred_tick: u32,
 }
 
@@ -125,7 +133,18 @@ struct FlightChuteVisual {
 #[derive(Component)]
 struct FlightReentryVisual {
     vessel_id: VesselId,
+    instance_id: u64,
+    width_m: f32,
+    height_m: f32,
 }
+
+#[derive(Component)]
+struct FlightTrajectoryVisual {
+    planned: bool,
+}
+
+#[derive(Component)]
+struct FlightMoonGhost;
 
 #[derive(Clone, Copy)]
 struct PartRenderSnapshot {
@@ -136,6 +155,9 @@ struct PartRenderSnapshot {
     throttle: f32,
     gimbal_rad: f32,
     temp_k: f32,
+    heat_flux_w_m2: f32,
+    shield_occlusion: f32,
+    eff_area_m2: f32,
     chute_deployed: bool,
 }
 
@@ -203,6 +225,42 @@ type ReentryVisualQuery<'w, 's> = Query<
         Without<FlightPartVisual>,
         Without<FlightPlumeVisual>,
         Without<FlightChuteVisual>,
+        Without<FlightTrajectoryVisual>,
+        Without<FlightMoonGhost>,
+    ),
+>;
+
+type TrajectoryVisualQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static FlightTrajectoryVisual,
+        &'static mut Mesh2d,
+        &'static mut Visibility,
+        &'static MeshMaterial2d<TrajectoryMaterial>,
+    ),
+    (
+        Without<FlightBodyQuad>,
+        Without<FlightPartVisual>,
+        Without<FlightPlumeVisual>,
+        Without<FlightChuteVisual>,
+        Without<FlightReentryVisual>,
+        Without<FlightMoonGhost>,
+    ),
+>;
+
+type MoonGhostQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut Transform, &'static mut Visibility),
+    (
+        With<FlightMoonGhost>,
+        Without<FlightBodyQuad>,
+        Without<FlightPartVisual>,
+        Without<FlightPlumeVisual>,
+        Without<FlightChuteVisual>,
+        Without<FlightReentryVisual>,
+        Without<FlightTrajectoryVisual>,
     ),
 >;
 
@@ -221,10 +279,13 @@ type VesselDynamicEntityQuery<'w, 's> = Query<
 #[derive(SystemParam)]
 struct FlightAssets<'w> {
     meshes: ResMut<'w, Assets<Mesh>>,
+    images: ResMut<'w, Assets<Image>>,
     atmo_mats: ResMut<'w, Assets<AtmosphereMaterial>>,
     part_mats: ResMut<'w, Assets<PartMaterial>>,
     plume_mats: ResMut<'w, Assets<PlumeMaterial>>,
     reentry_mats: ResMut<'w, Assets<ReentryMaterial>>,
+    star_mats: ResMut<'w, Assets<StarfieldMaterial>>,
+    traj_mats: ResMut<'w, Assets<TrajectoryMaterial>>,
 }
 
 #[derive(SystemParam)]
@@ -246,6 +307,8 @@ struct FlightRenderQueries<'w, 's> {
     plume_q: PlumeVisualQuery<'w, 's>,
     chute_q: ChuteVisualQuery<'w, 's>,
     reentry_q: ReentryVisualQuery<'w, 's>,
+    traj_q: TrajectoryVisualQuery<'w, 's>,
+    moon_ghost_q: MoonGhostQuery<'w, 's>,
 }
 
 #[derive(SystemParam)]
@@ -390,8 +453,15 @@ fn enter_flight(
         origin.origin_m = active.pos;
     }
 
-    spawn_environment_fx(&mut commands, &mut assets.meshes, &mut assets.part_mats);
+    spawn_environment_fx(
+        &mut commands,
+        &mut assets.meshes,
+        &mut assets.part_mats,
+        &mut assets.star_mats,
+        &mut assets.images,
+    );
     spawn_celestial_quads(&mut commands, &world, &mut assets);
+    spawn_trajectory_and_ghost_visuals(&mut commands, &mut assets);
     for vessel in &world.vessels {
         spawn_vessel_visuals(&mut commands, vessel, &catalog, *origin, &mut assets);
     }
@@ -429,6 +499,7 @@ fn enter_flight(
         staging_count: 0,
         stage_requested: false,
         throttle_override: None,
+        debug_overlay_mode: 0,
         pred_tick: 0,
     });
 }
@@ -450,40 +521,121 @@ fn cleanup_fx_entities(
     }
 }
 
+fn spawn_trajectory_and_ghost_visuals(
+    commands: &mut Commands<'_, '_>,
+    assets: &mut FlightAssets<'_>,
+) {
+    let empty_mesh = assets.meshes.add(build_trajectory_ribbon_mesh(
+        &[],
+        FloatingOrigin::default(),
+        1.0,
+    ));
+    let coast_mat = assets.traj_mats.add(TrajectoryMaterial {
+        params: Vec4::new(0.0, 0.0, 36.0, 0.14),
+        color: Vec4::new(0.24, 0.88, 1.0, 0.85),
+    });
+    commands.spawn((
+        FlightEntity,
+        FlightTrajectoryVisual { planned: false },
+        Mesh2d(empty_mesh.clone()),
+        MeshMaterial2d(coast_mat),
+        Transform::from_xyz(0.0, 0.0, -4.2),
+        Visibility::Hidden,
+    ));
+
+    let planned_mat = assets.traj_mats.add(TrajectoryMaterial {
+        params: Vec4::new(0.0, 1.0, 24.0, 0.22),
+        color: Vec4::new(1.0, 0.72, 0.18, 0.92),
+    });
+    commands.spawn((
+        FlightEntity,
+        FlightTrajectoryVisual { planned: true },
+        Mesh2d(empty_mesh),
+        MeshMaterial2d(planned_mat),
+        Transform::from_xyz(0.0, 0.0, -4.0),
+        Visibility::Hidden,
+    ));
+
+    let ghost_mesh = assets.meshes.add(Circle::new(1.0));
+    let ghost_mat = assets
+        .part_mats
+        .add(PartMaterial::flat_fx(Vec4::new(1.0, 0.56, 0.18, 0.30), 1.3));
+    commands.spawn((
+        FlightEntity,
+        FlightMoonGhost,
+        Mesh2d(ghost_mesh),
+        MeshMaterial2d(ghost_mat),
+        Transform::from_xyz(0.0, 0.0, -5.0),
+        Visibility::Hidden,
+    ));
+}
+
 fn spawn_celestial_quads(
     commands: &mut Commands<'_, '_>,
     world: &SimWorld,
     assets: &mut FlightAssets<'_>,
 ) {
-    let sun_dir = Vec2::new(0.72, 0.69).normalize();
+    let sun_dir = world.sun.map_or(Vec2::new(-1.0, 0.0), |s| {
+        let d = s.pos_world.normalize_or_zero();
+        Vec2::new(d.x as f32, d.y as f32)
+    });
+    let sun_lum = world.sun.map_or(20.0, |s| s.luminance);
+
     for body in &world.bodies {
         let quad_mesh = assets.meshes.add(Rectangle::new(1.0, 1.0));
-        let (surface_color, atmo_color, scale_h, max_atmo, z) = if body.id == 0 {
-            let sh = body.atmosphere.map_or(5_600.0, |a| a.scale_height_m) as f32;
-            let ma = body.atmosphere.map_or(70_000.0, |a| a.max_altitude_m) as f32;
-            (
-                Vec4::new(0.08, 0.16, 0.28, 1.0),
-                Vec4::new(0.24, 0.64, 1.00, 1.0),
-                sh,
-                ma,
-                -10.0,
-            )
-        } else {
-            (
-                Vec4::new(0.38, 0.40, 0.44, 1.0),
-                Vec4::new(0.76, 0.80, 0.88, 1.0),
-                1.0,
-                0.0,
-                -9.5,
-            )
-        };
+        let (surface_color, atmo_color, scale_h, max_atmo, z, lut_handle, rayleigh_beta, mie_beta) =
+            if let Some(atmo) = body.atmosphere {
+                let sh = atmo.scale_height_m;
+                let ma = atmo.max_altitude_m;
+                let h_scale = (8_500.0 / sh.max(500.0)).clamp(0.5, 2.0);
+                let r_beta = [5.8e-6 * h_scale, 13.5e-6 * h_scale, 33.1e-6 * h_scale];
+                let m_beta = 21.0e-6 * h_scale;
+                let lut = assets.images.add(build_transmittance_lut_image(
+                    body.radius_m,
+                    ma,
+                    sh,
+                    sh * 0.16,
+                    r_beta,
+                    m_beta,
+                ));
+                (
+                    Vec4::new(0.08, 0.16, 0.28, 1.0),
+                    Vec4::new(0.24, 0.64, 1.00, 1.0),
+                    sh as f32,
+                    ma as f32,
+                    -10.0,
+                    lut,
+                    r_beta,
+                    m_beta,
+                )
+            } else {
+                let lut = assets.images.add(build_airless_lut_image());
+                (
+                    Vec4::new(0.38, 0.40, 0.44, 1.0),
+                    Vec4::new(0.76, 0.80, 0.88, 1.0),
+                    1.0,
+                    0.0,
+                    -9.5,
+                    lut,
+                    [0.0; 3],
+                    0.0,
+                )
+            };
 
         let mat = assets.atmo_mats.add(AtmosphereMaterial {
             planet_params: Vec4::new(0.0, body.radius_m as f32, 0.0, body.radius_m as f32),
             atmo_params: Vec4::new(scale_h, max_atmo, 0.0, 4_000_000.0),
             surface_color,
             atmo_color,
-            sun_and_detail: Vec4::new(sun_dir.x, sun_dir.y, body.id as f32, 0.0),
+            sun_and_detail: Vec4::new(sun_dir.x, sun_dir.y, body.id as f32, sun_lum),
+            rayleigh_beta_h: Vec4::new(
+                rayleigh_beta[0] as f32,
+                rayleigh_beta[1] as f32,
+                rayleigh_beta[2] as f32,
+                scale_h,
+            ),
+            mie_params: Vec4::new(mie_beta as f32, 0.76, scale_h * 0.16, 1.0),
+            transmittance_lut: lut_handle,
         });
         commands.spawn((
             FlightEntity,
@@ -503,9 +655,6 @@ fn spawn_vessel_visuals(
     origin: FloatingOrigin,
     assets: &mut FlightAssets<'_>,
 ) {
-    let mut max_w = 1.6_f32;
-    let mut max_h = 2.0_f32;
-
     for part in &vessel.parts {
         let style = catalog
             .visuals
@@ -516,8 +665,6 @@ fn spawn_vessel_visuals(
             .meshes
             .add(build_part_mesh(&part.spec.shape, part.mirrored));
         let sz = part.spec.shape.bounding_size();
-        max_w = max_w.max((part.local_pos.x.abs() * 2.0 + sz.x) as f32);
-        max_h = max_h.max((part.local_pos.y.abs() * 2.0 + sz.y) as f32);
 
         let fuel_cap = part.spec.fuel_capacity_kg();
         let fuel_frac = if fuel_cap > 0.0 {
@@ -534,12 +681,10 @@ fn spawn_vessel_visuals(
         } else {
             1.0
         };
-        let mat = assets.part_mats.add(PartMaterial {
-            base_color: Vec4::from_array(style.base_color),
-            accent_color: Vec4::from_array(style.accent_color),
-            flags: Vec4::new(style.emissive_strength, 0.0, fuel_frac, 0.0),
-            thermal: Vec4::new(0.0, abl_frac, part_style_id(&part.spec), 0.0),
-        });
+        let mut part_mat = PartMaterial::for_part(&part.spec, style, false);
+        part_mat.flags.z = fuel_frac;
+        part_mat.thermal.y = abl_frac;
+        let mat = assets.part_mats.add(part_mat);
         let world_p = vessel.part_world_pos(part);
         let pos_2d = world_to_render_vec2(world_p, origin);
         let angle = (vessel.angle + part.local_rot) as f32;
@@ -597,12 +742,10 @@ fn spawn_vessel_visuals(
 
         if matches!(part.spec.kind, PartKind::Parachute(_)) {
             let canopy_mesh = assets.meshes.add(build_deployed_chute_mesh(5.2, 4.6));
-            let canopy_mat = assets.part_mats.add(PartMaterial {
-                base_color: Vec4::new(0.96, 0.42, 0.18, 0.94),
-                accent_color: Vec4::new(1.00, 0.94, 0.78, 1.0),
-                flags: Vec4::new(1.5, 0.0, 1.0, 0.0),
-                thermal: Vec4::new(0.0, 1.0, 13.0, 0.0),
-            });
+            let mut canopy_mat_val = PartMaterial::flat_fx(Vec4::new(0.96, 0.42, 0.18, 0.94), 1.5);
+            canopy_mat_val.accent_color = Vec4::new(1.00, 0.94, 0.78, 1.0);
+            canopy_mat_val.thermal = Vec4::new(0.0, 1.0, 13.0, 0.0);
+            let canopy_mat = assets.part_mats.add(canopy_mat_val);
             commands.spawn((
                 FlightEntity,
                 FlightChuteVisual {
@@ -616,26 +759,32 @@ fn spawn_vessel_visuals(
                 Visibility::Hidden,
             ));
         }
-    }
 
-    let reentry_w = (max_w * 2.2).clamp(3.4, 9.0);
-    let reentry_l = (max_h * 1.35).clamp(4.8, 12.0);
-    let reentry_mesh = assets.meshes.add(build_reentry_quad(reentry_w, reentry_l));
-    let reentry_mat = assets.reentry_mats.add(ReentryMaterial {
-        params: Vec4::ZERO,
-        plasma_color: Vec4::new(1.0, 0.92, 0.72, 1.0),
-        wake_color: Vec4::new(1.0, 0.34, 0.08, 1.0),
-    });
-    let v_pos = world_to_render_vec2(vessel.pos, origin);
-    commands.spawn((
-        FlightEntity,
-        FlightReentryVisual {
-            vessel_id: vessel.id,
-        },
-        Mesh2d(reentry_mesh),
-        MeshMaterial2d(reentry_mat),
-        Transform::from_xyz(v_pos.x, v_pos.y, 2.0),
-    ));
+        // Per-part reentry plasma shell coupled to heat_flux_w_m2, shield_occlusion, and eff_area_m2
+        let part_w = sz.x as f32;
+        let part_h = sz.y as f32;
+        let reentry_w = (part_w * 2.5).clamp(2.2, 7.5);
+        let reentry_l = (part_h * 1.6).clamp(2.8, 9.0);
+        let reentry_mesh = assets.meshes.add(build_reentry_quad(reentry_w, reentry_l));
+        let reentry_mat = assets.reentry_mats.add(ReentryMaterial {
+            params: Vec4::ZERO,
+            flow_and_size: Vec4::new(0.0, -1.0, part_w, part_h),
+            plasma_color: Vec4::new(1.5, 1.3, 0.9, 1.0),
+            wake_color: Vec4::new(0.9, 0.25, 0.05, 1.0),
+        });
+        commands.spawn((
+            FlightEntity,
+            FlightReentryVisual {
+                vessel_id: vessel.id,
+                instance_id: part.instance_id,
+                width_m: part_w,
+                height_m: part_h,
+            },
+            Mesh2d(reentry_mesh),
+            MeshMaterial2d(reentry_mat),
+            Transform::from_xyz(pos_2d.x, pos_2d.y, 2.0),
+        ));
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -698,6 +847,14 @@ fn step_flight_controls_and_physics(
     }
     if keys.just_pressed(KeyCode::Slash) {
         flight.show_controls_help = !flight.show_controls_help;
+    }
+    if keys.just_pressed(KeyCode::F3) {
+        flight.debug_overlay_mode = (flight.debug_overlay_mode + 1) % 3;
+        flight.status_banner = match flight.debug_overlay_mode {
+            1 => String::from("Debug overlay: Part Temperature (K) ramp [F3]"),
+            2 => String::from("Debug overlay: Effective Drag Area (m^2) [F3]"),
+            _ => String::from("Debug overlay: Off [F3]"),
+        };
     }
     if keys.just_pressed(KeyCode::F2) {
         flight.show_on_screen_controls = !flight.show_on_screen_controls;
@@ -1176,6 +1333,130 @@ fn sync_or_rebuild_vessel_visuals(
     }
 }
 
+/// Computes unit `(prograde_render, radial_out_render)` axes at `maneuver_world_pos`
+/// using the coast trajectory tangent around the node (falling back to circular prograde).
+fn maneuver_node_axes(flight: &FlightSimState, mpos: DVec2) -> (Vec2, Vec2) {
+    let primary_pos = flight.world.bodies.first().map_or(DVec2::ZERO, |b| b.pos);
+    let radial_d = (mpos - primary_pos).normalize_or_zero();
+    let radial = Vec2::new(radial_d.x as f32, radial_d.y as f32).normalize_or(Vec2::Y);
+
+    let pts = &flight.last_prediction.points_world;
+    if pts.len() >= 2 {
+        let mut best_idx = 0_usize;
+        let mut best_d2 = f64::INFINITY;
+        for (i, &p) in pts.iter().enumerate() {
+            let d2 = (p - mpos).length_squared();
+            if d2 < best_d2 {
+                best_d2 = d2;
+                best_idx = i;
+            }
+        }
+        let a = pts[best_idx.saturating_sub(1)];
+        let b = pts[(best_idx + 1).min(pts.len() - 1)];
+        let tangent = b - a;
+        if tangent.length_squared() > 1.0e-4 {
+            let t = tangent.normalize_or_zero();
+            return (Vec2::new(t.x as f32, t.y as f32), radial);
+        }
+    }
+
+    let pro_fallback = Vec2::new(-radial.y, radial.x);
+    (pro_fallback, radial)
+}
+
+fn handle_maneuver_node_drag(
+    mut flight: ResMut<'_, FlightSimState>,
+    mut drag_state: ResMut<'_, ManeuverDragState>,
+    origin: Res<'_, FloatingOrigin>,
+    zoom: Res<'_, CameraZoomState>,
+    mouse_buttons: Res<'_, ButtonInput<MouseButton>>,
+    hover_map: Res<'_, HoverMap>,
+    ui_nodes: Query<'_, '_, Option<&'static Pickable>, With<Node>>,
+    windows: Query<'_, '_, &'static Window>,
+    cam_q: Query<'_, '_, (&'static Camera, &'static GlobalTransform), With<MainCamera>>,
+) {
+    if !flight.maneuver.enabled || flight.pause_menu_open || flight.recovered_summary {
+        drag_state.active_axis = None;
+        return;
+    }
+    let Some(mpos) = flight.last_prediction.maneuver_world_pos else {
+        drag_state.active_axis = None;
+        return;
+    };
+    let Ok(window) = windows.single() else {
+        return;
+    };
+    let Some(cursor_px) = window.cursor_position() else {
+        return;
+    };
+    let Ok((camera, cam_xform)) = cam_q.single() else {
+        return;
+    };
+    let Ok(cursor_world) = camera.viewport_to_world_2d(cam_xform, cursor_px) else {
+        return;
+    };
+
+    let ortho_scale = zoom.log_scale.exp();
+    let mp = world_to_render_vec2(mpos, *origin);
+    let (pro_dir, rad_dir) = maneuver_node_axes(&flight, mpos);
+    let px_per_dv = 0.14_f32;
+    let base_len = 26.0 * ortho_scale;
+    let pro_len =
+        base_len + (flight.maneuver.prograde_dv_m_s.max(0.0) as f32) * px_per_dv * ortho_scale;
+    let retro_len =
+        base_len + ((-flight.maneuver.prograde_dv_m_s).max(0.0) as f32) * px_per_dv * ortho_scale;
+    let rad_len = base_len + (flight.maneuver.radial_dv_m_s.abs() as f32) * px_per_dv * ortho_scale;
+
+    if mouse_buttons.just_pressed(MouseButton::Left)
+        && !is_pointer_over_interactive_ui(&hover_map, &ui_nodes)
+    {
+        let hit_r = 18.0 * ortho_scale;
+        let pro_tip = mp + pro_dir * pro_len;
+        let retro_tip = mp - pro_dir * retro_len;
+        let rad_tip = mp + rad_dir * rad_len;
+
+        let d_pro = cursor_world.distance(pro_tip);
+        let d_retro = cursor_world.distance(retro_tip);
+        let d_rad = cursor_world.distance(rad_tip);
+        let min_d = d_pro.min(d_retro).min(d_rad);
+        if min_d <= hit_r {
+            drag_state.active_axis = if (min_d - d_pro).abs() < 1.0e-4 {
+                Some(ManeuverHandleAxis::Prograde)
+            } else if (min_d - d_retro).abs() < 1.0e-4 {
+                Some(ManeuverHandleAxis::Retrograde)
+            } else {
+                Some(ManeuverHandleAxis::RadialOut)
+            };
+        }
+    }
+
+    if mouse_buttons.pressed(MouseButton::Left)
+        && let Some(axis) = drag_state.active_axis
+    {
+        let delta = cursor_world - mp;
+        match axis {
+            ManeuverHandleAxis::Prograde => {
+                let proj = delta.dot(pro_dir) / ortho_scale.max(1.0e-5);
+                let dv = ((proj - 26.0) / px_per_dv).clamp(-2_500.0, 2_500.0);
+                flight.maneuver.prograde_dv_m_s = f64::from(dv);
+            }
+            ManeuverHandleAxis::Retrograde => {
+                let proj = delta.dot(-pro_dir) / ortho_scale.max(1.0e-5);
+                let dv = -((proj - 26.0) / px_per_dv).clamp(-2_500.0, 2_500.0);
+                flight.maneuver.prograde_dv_m_s = f64::from(dv);
+            }
+            ManeuverHandleAxis::RadialOut => {
+                let proj = delta.dot(rad_dir) / ortho_scale.max(1.0e-5);
+                let dv = ((proj.abs() - 26.0).max(0.0) * proj.signum() / px_per_dv)
+                    .clamp(-1_500.0, 1_500.0);
+                flight.maneuver.radial_dv_m_s = f64::from(dv);
+            }
+        }
+    } else if !mouse_buttons.pressed(MouseButton::Left) {
+        drag_state.active_axis = None;
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 fn sync_flight_visuals_and_hud(
     state: FlightReadState<'_, '_>,
@@ -1204,6 +1485,9 @@ fn sync_flight_visuals_and_hud(
     let elapsed = state.time.elapsed_secs();
     let ortho_scale = state.zoom.log_scale.exp();
     let quad_span = (ortho_scale * 3400.0).clamp(600.0, 65_000_000.0);
+    let sun_opt = state.flight.world.sun;
+    let sun_lum = sun_opt.map_or(20.0, |s| s.luminance);
+    let sun_rgb = sun_opt.map_or([1.0, 0.96, 0.90], |s| s.color_rgb);
 
     for (b_quad, mut tf, mat_handle) in &mut queries.body_q {
         let Some(body) = state
@@ -1222,6 +1506,9 @@ fn sync_flight_visuals_and_hud(
         let u_rel = origin.origin_m - body.pos;
         let r_cam = u_rel.length();
         let h_origin = r_cam - body.radius_m;
+        let sun_dir_body = sun_opt.map_or(DVec2::new(-1.0, 0.0), |s| {
+            (s.pos_world - body.pos).normalize_or_zero()
+        });
         if let Some(mut mat) = assets.atmo_mats.get_mut(&mat_handle.0) {
             mat.planet_params = Vec4::new(
                 u_rel.x as f32,
@@ -1233,12 +1520,19 @@ fn sync_flight_visuals_and_hud(
                 (a.scale_height_m as f32, a.max_altitude_m as f32)
             });
             mat.atmo_params = Vec4::new(sh, ma, elapsed, quad_span * 0.5);
+            mat.sun_and_detail = Vec4::new(
+                sun_dir_body.x as f32,
+                sun_dir_body.y as f32,
+                body.id as f32,
+                sun_lum * 0.12,
+            );
         }
     }
 
     let mut part_lookup: HashMap<(VesselId, u64), PartRenderSnapshot> = HashMap::new();
     let mut vessel_pressure_ratio: HashMap<VesselId, f32> = HashMap::new();
     let mut vessel_rel_vel: HashMap<VesselId, Vec2> = HashMap::new();
+    let mut vessel_lighting: HashMap<VesselId, (Vec4, [Vec4; 9])> = HashMap::new();
 
     for vessel in &state.flight.world.vessels {
         let p_ratio = if let Some(primary) = state.flight.world.bodies.first()
@@ -1252,10 +1546,36 @@ fn sync_flight_visuals_and_hud(
         };
         vessel_pressure_ratio.insert(vessel.id, p_ratio);
 
-        let dom_vel =
-            dominant_body(&state.flight.world.bodies, vessel.pos).map_or(DVec2::ZERO, |b| b.vel);
+        let dom = dominant_body(&state.flight.world.bodies, vessel.pos);
+        let dom_vel = dom.map_or(DVec2::ZERO, |b| b.vel);
         let rv = vessel.vel - dom_vel;
         vessel_rel_vel.insert(vessel.id, Vec2::new(rv.x as f32, rv.y as f32));
+
+        let sun_dir_d = sun_opt.map_or(DVec2::new(-1.0, 0.0), |s| {
+            (s.pos_world - vessel.pos).normalize_or_zero()
+        });
+        let sun_vis = sun_opt.map_or(1.0, |s| {
+            sun_visibility_bodies(vessel.pos, &state.flight.world.bodies, s.pos_world)
+        });
+        let planet_dir = dom.map_or(DVec2::new(0.0, -1.0), |b| {
+            (b.pos - vessel.pos).normalize_or_zero()
+        });
+        let (planet_albedo, sky_tint) = if dom.is_some_and(|b| b.atmosphere.is_some()) {
+            ([0.24, 0.44, 0.68], [0.22, 0.56, 0.96])
+        } else {
+            ([0.38, 0.40, 0.44], [0.06, 0.07, 0.10])
+        };
+        let sh9 = planet_ambient_sh(planet_dir, sun_dir_d, planet_albedo, sky_tint, sun_vis)
+            .map(Vec4::from_array);
+        let sun_vec4 = Vec4::new(
+            sun_dir_d.x as f32,
+            sun_dir_d.y as f32,
+            0.48,
+            (sun_lum * 0.14) * sun_vis,
+        );
+        vessel_lighting.insert(vessel.id, (sun_vec4, sh9));
+
+        let part_areas = compute_part_aero_areas(vessel, &state.flight.world.bodies);
 
         for part in &vessel.parts {
             let world_p = vessel.part_world_pos(part);
@@ -1266,6 +1586,11 @@ fn sync_flight_visuals_and_hud(
             } else {
                 0.0
             };
+            let eff_area = part_areas
+                .get(&part.instance_id)
+                .copied()
+                .unwrap_or_else(|| part.spec.shape.bounding_size().x)
+                as f32;
             part_lookup.insert(
                 (vessel.id, part.instance_id),
                 PartRenderSnapshot {
@@ -1276,6 +1601,9 @@ fn sync_flight_visuals_and_hud(
                     throttle,
                     gimbal_rad: part.active_gimbal_rad as f32,
                     temp_k: part.temperature_k as f32,
+                    heat_flux_w_m2: part.heat_flux_w_m2 as f32,
+                    shield_occlusion: part.shield_occlusion as f32,
+                    eff_area_m2: eff_area,
                     chute_deployed: part.chute_deployed,
                 },
             );
@@ -1302,6 +1630,13 @@ fn sync_flight_visuals_and_hud(
             }
             mat.thermal.w = snap.throttle;
             mat.flags.w = elapsed;
+            mat.pbr_params.z = snap.eff_area_m2;
+            mat.pbr_params.w = f32::from(state.flight.debug_overlay_mode);
+            mat.sun_color = Vec4::new(sun_rgb[0], sun_rgb[1], sun_rgb[2], snap.temp_k);
+            if let Some(&(s_dir, sh9)) = vessel_lighting.get(&vis.vessel_id) {
+                mat.sun_dir = s_dir;
+                mat.ambient_sh = sh9;
+            }
         }
     }
 
@@ -1351,34 +1686,69 @@ fn sync_flight_visuals_and_hud(
     }
 
     for (entity, vis, mut tf, mat_h) in &mut queries.reentry_q {
-        let Some(vessel) = state
-            .flight
-            .world
-            .vessels
-            .iter()
-            .find(|v| v.id == vis.vessel_id)
-        else {
+        let Some(&snap) = part_lookup.get(&(vis.vessel_id, vis.instance_id)) else {
             commands.entity(entity).despawn();
             continue;
         };
-        let pos = world_to_render_vec2(vessel.pos, *origin);
-        let flux = vessel.peak_heat_flux() as f32;
-        let intensity = (flux / 250_000.0).clamp(0.0, 1.8);
         let vel = vessel_rel_vel
             .get(&vis.vessel_id)
             .copied()
             .unwrap_or(Vec2::ZERO);
+        let flow_dir = vel.normalize_or(Vec2::NEG_Y);
         let vel_ang = if vel.length_squared() > 1.0 {
             (-vel.x).atan2(vel.y)
         } else {
-            vessel.angle as f32
+            snap.rot
         };
-        tf.translation.x = pos.x;
-        tf.translation.y = pos.y;
+        tf.translation.x = snap.pos.x;
+        tf.translation.y = snap.pos.y;
         tf.rotation = Quat::from_rotation_z(vel_ang);
         if let Some(mut mat) = assets.reentry_mats.get_mut(&mat_h.0) {
-            mat.params.x = if flux > 8_000.0 { intensity } else { 0.0 };
-            mat.params.y = elapsed;
+            mat.params = Vec4::new(
+                snap.heat_flux_w_m2,
+                snap.shield_occlusion,
+                elapsed,
+                snap.eff_area_m2,
+            );
+            mat.flow_and_size = Vec4::new(flow_dir.x, flow_dir.y, vis.width_m, vis.height_m);
+        }
+    }
+
+    // Update shader-driven trajectory ribbons (comet highlight + dashed coast)
+    let pred = &state.flight.last_prediction;
+    let ribbon_hw = (1.6 * ortho_scale).max(0.15);
+    for (traj_vis, mut mesh_h, mut visibility, mat_h) in &mut queries.traj_q {
+        let pts = if traj_vis.planned {
+            &pred.planned_points_world
+        } else {
+            &pred.points_world
+        };
+        if pts.len() >= 2 {
+            *visibility = Visibility::Visible;
+            let new_mesh = build_trajectory_ribbon_mesh(pts, *origin, ribbon_hw);
+            let old = std::mem::replace(&mut mesh_h.0, assets.meshes.add(new_mesh));
+            assets.meshes.remove(old.id());
+            if let Some(mut mat) = assets.traj_mats.get_mut(&mat_h.0) {
+                mat.params.x = elapsed;
+            }
+        } else {
+            *visibility = Visibility::Hidden;
+        }
+    }
+
+    // Update translucent orange Moon ghost mesh
+    for (mut tf, mut visibility) in &mut queries.moon_ghost_q {
+        if let (Some(ghost_m), Some(moon)) = (
+            pred.planned_moon_ghost_pos.or(pred.moon_ghost_pos),
+            state.flight.world.bodies.get(1),
+        ) {
+            let gp = world_to_render_vec2(ghost_m, *origin);
+            *visibility = Visibility::Visible;
+            tf.translation.x = gp.x;
+            tf.translation.y = gp.y;
+            tf.scale = Vec3::splat(moon.radius_m as f32);
+        } else {
+            *visibility = Visibility::Hidden;
         }
     }
 
@@ -1400,6 +1770,47 @@ fn sync_flight_visuals_and_hud(
     }
 }
 
+fn draw_dashed_circle_gizmo(
+    center: Vec2,
+    radius: f32,
+    segments: usize,
+    color: Color,
+    gizmos: &mut Gizmos<'_, '_>,
+) {
+    let segs = segments.max(12);
+    for i in (0..segs).step_by(2) {
+        let a0 = (i as f32 / segs as f32) * core::f32::consts::TAU;
+        let a1 = ((i + 1) as f32 / segs as f32) * core::f32::consts::TAU;
+        let p0 = center + Vec2::new(a0.cos(), a0.sin()) * radius;
+        let p1 = center + Vec2::new(a1.cos(), a1.sin()) * radius;
+        gizmos.line_2d(p0, p1, color);
+    }
+}
+
+fn draw_gizmo_arrow(
+    start: Vec2,
+    end: Vec2,
+    head_size: f32,
+    color: Color,
+    gizmos: &mut Gizmos<'_, '_>,
+) {
+    gizmos.line_2d(start, end, color);
+    let dir = (end - start).normalize_or_zero();
+    if dir.length_squared() > 0.01 {
+        let perp = Vec2::new(-dir.y, dir.x);
+        gizmos.line_2d(
+            end,
+            end - dir * head_size + perp * (head_size * 0.55),
+            color,
+        );
+        gizmos.line_2d(
+            end,
+            end - dir * head_size - perp * (head_size * 0.55),
+            color,
+        );
+    }
+}
+
 fn draw_orbital_and_transfer_gizmos(
     flight: &FlightSimState,
     origin: FloatingOrigin,
@@ -1413,52 +1824,58 @@ fn draw_orbital_and_transfer_gizmos(
     }
 
     let pred = &flight.last_prediction;
-    draw_polyline_and_markers(
-        &pred.points_world,
-        &pred.markers,
-        origin,
-        ortho_scale,
-        Color::srgba(0.24, 0.88, 1.0, 0.85),
-        gizmos,
-    );
+    draw_markers(&pred.markers, origin, ortho_scale, gizmos);
 
     if !pred.planned_points_world.is_empty() {
-        draw_polyline_and_markers(
-            &pred.planned_points_world,
-            &pred.planned_markers,
-            origin,
-            ortho_scale,
-            Color::srgba(1.0, 0.72, 0.18, 0.90),
-            gizmos,
-        );
+        draw_markers(&pred.planned_markers, origin, ortho_scale, gizmos);
     }
 
     if let Some(mpos) = pred.maneuver_world_pos {
         let mp = world_to_render_vec2(mpos, origin);
         let r = (10.0 * ortho_scale).max(0.5);
         gizmos.circle_2d(mp, r, Color::srgb(1.0, 0.45, 0.92));
-        gizmos.line_2d(
-            mp - Vec2::X * r * 1.4,
-            mp + Vec2::X * r * 1.4,
-            Color::srgb(1.0, 0.45, 0.92),
-        );
-        gizmos.line_2d(
-            mp - Vec2::Y * r * 1.4,
-            mp + Vec2::Y * r * 1.4,
-            Color::srgb(1.0, 0.45, 0.92),
-        );
+
+        // 3-axis maneuver handles: Prograde (green), Retrograde (red), Radial Out (blue)
+        // Arrow length scales visibly with delta-v magnitude.
+        let (pro_dir, rad_dir) = maneuver_node_axes(flight, mpos);
+        let px_per_dv = 0.14_f32;
+        let base_len = 26.0 * ortho_scale;
+        let head = 7.0 * ortho_scale;
+        let pro_len =
+            base_len + (flight.maneuver.prograde_dv_m_s.max(0.0) as f32) * px_per_dv * ortho_scale;
+        let retro_len = base_len
+            + ((-flight.maneuver.prograde_dv_m_s).max(0.0) as f32) * px_per_dv * ortho_scale;
+        let rad_len =
+            base_len + (flight.maneuver.radial_dv_m_s.abs() as f32) * px_per_dv * ortho_scale;
+
+        let pro_tip = mp + pro_dir * pro_len;
+        let retro_tip = mp - pro_dir * retro_len;
+        let rad_tip = mp + rad_dir * rad_len;
+
+        let pro_col = Color::srgb(0.25, 0.98, 0.45);
+        let retro_col = Color::srgb(1.00, 0.28, 0.26);
+        let rad_col = Color::srgb(0.32, 0.70, 1.00);
+        draw_gizmo_arrow(mp, pro_tip, head, pro_col, gizmos);
+        draw_gizmo_arrow(mp, retro_tip, head, retro_col, gizmos);
+        draw_gizmo_arrow(mp, rad_tip, head, rad_col, gizmos);
+        gizmos.circle_2d(pro_tip, 4.5 * ortho_scale, pro_col);
+        gizmos.circle_2d(retro_tip, 4.5 * ortho_scale, retro_col);
+        gizmos.circle_2d(rad_tip, 4.5 * ortho_scale, rad_col);
     }
 
-    if let (Some(ghost_m), Some(moon)) = (
+    if let (Some(ghost_m), Some(planet), Some(moon)) = (
         pred.planned_moon_ghost_pos.or(pred.moon_ghost_pos),
+        flight.world.bodies.first(),
         flight.world.bodies.get(1),
     ) {
         let gp = world_to_render_vec2(ghost_m, origin);
         gizmos.circle_2d(
             gp,
             moon.radius_m as f32,
-            Color::srgba(0.95, 0.85, 0.35, 0.45),
+            Color::srgba(1.0, 0.62, 0.20, 0.75),
         );
+        let soi_r = moon.soi_radius_around(planet) as f32;
+        draw_dashed_circle_gizmo(gp, soi_r, 64, Color::srgba(1.0, 0.68, 0.25, 0.55), gizmos);
     }
 
     if ortho_scale > 8.0
@@ -1470,24 +1887,12 @@ fn draw_orbital_and_transfer_gizmos(
     }
 }
 
-fn draw_polyline_and_markers(
-    points: &[DVec2],
+fn draw_markers(
     markers: &[kepler_core::ApsisMarker],
     origin: FloatingOrigin,
     ortho_scale: f32,
-    path_color: Color,
     gizmos: &mut Gizmos<'_, '_>,
 ) {
-    if points.len() >= 2 {
-        for pair in points.windows(2) {
-            if let [a, b] = pair {
-                let pa = world_to_render_vec2(*a, origin);
-                let pb = world_to_render_vec2(*b, origin);
-                gizmos.line_2d(pa, pb, path_color);
-            }
-        }
-    }
-
     let marker_radius = (8.0 * ortho_scale).max(0.4);
     for m in markers {
         let p = world_to_render_vec2(m.world_pos, origin);
@@ -1513,6 +1918,12 @@ impl Plugin for FlightPlugin {
         app.init_resource::<MissionChecklistState>()
             .add_systems(OnEnter(GameMode::Flight), enter_flight)
             .add_systems(OnExit(GameMode::Flight), (exit_flight, cleanup_fx_entities))
+            .add_systems(
+                Update,
+                handle_maneuver_node_drag
+                    .before(crate::camera::CameraControlSet)
+                    .run_if(in_state(GameMode::Flight)),
+            )
             .add_systems(
                 Update,
                 (

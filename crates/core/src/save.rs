@@ -25,13 +25,14 @@ use crate::parts::{
     ParachuteSpec, PartCategory, PartKind, PartShape, PartSpec, PlacedPart, PodSpec, RcsSpec,
     SrbSpec, TankSpec, VesselBlueprint,
 };
-use crate::sim::{SimConfig, SimWorld};
+use crate::sim::{SimConfig, SimWorld, Sun};
 use crate::vessel::{FlightControlInput, PartState, SasMode, Vessel};
 use core::fmt;
 
 // ---------- CONSTANTS
 
-const MAGIC_WORLD: &[u8; 8] = b"KYWORLD4";
+const MAGIC_WORLD_V4: &[u8; 8] = b"KYWORLD4";
+const MAGIC_WORLD: &[u8; 8] = b"KYWORLD5";
 const MAGIC_BLUEPRINT: &[u8; 8] = b"KYCRAFT4";
 
 // ---------- TYPES
@@ -125,6 +126,19 @@ pub fn save_world_bytes(world: &SimWorld) -> Vec<u8> {
     for vessel in &world.vessels {
         write_vessel(&mut out, vessel);
     }
+
+    match world.sun {
+        Some(sun) => {
+            write_bool(&mut out, true);
+            write_dvec2(&mut out, sun.pos_world);
+            write_f64(&mut out, sun.radius_m);
+            write_f32(&mut out, sun.color_rgb[0]);
+            write_f32(&mut out, sun.color_rgb[1]);
+            write_f32(&mut out, sun.color_rgb[2]);
+            write_f32(&mut out, sun.luminance);
+        }
+        None => write_bool(&mut out, false),
+    }
     out
 }
 
@@ -136,9 +150,14 @@ pub fn save_world_bytes(world: &SimWorld) -> Vec<u8> {
 /// or trailing bytes.
 pub fn load_world_bytes(bytes: &[u8]) -> Result<SimWorld, SaveError> {
     let mut r = Reader::new(bytes);
-    if r.read_bytes(8)? != MAGIC_WORLD {
+    let magic = r.read_bytes(8)?;
+    let is_v5 = if magic == MAGIC_WORLD {
+        true
+    } else if magic == MAGIC_WORLD_V4 {
+        false
+    } else {
         return Err(SaveError::InvalidMagic);
-    }
+    };
     let time_s = r.read_f64()?;
     let active_vessel_id = r.read_opt_u64()?;
     let next_vessel_id = r.read_u64()?;
@@ -153,8 +172,23 @@ pub fn load_world_bytes(bytes: &[u8]) -> Result<SimWorld, SaveError> {
     let vessel_count = r.read_u32()? as usize;
     let mut vessels = Vec::with_capacity(vessel_count.min(4096));
     for _ in 0..vessel_count {
-        vessels.push(read_vessel(&mut r)?);
+        vessels.push(read_vessel(&mut r, is_v5)?);
     }
+
+    let sun = if is_v5 {
+        if r.read_bool()? {
+            Some(Sun {
+                pos_world: r.read_dvec2()?,
+                radius_m: r.read_f64()?,
+                color_rgb: [r.read_f32()?, r.read_f32()?, r.read_f32()?],
+                luminance: r.read_f32()?,
+            })
+        } else {
+            None
+        }
+    } else {
+        Some(Sun::default())
+    };
 
     if r.remaining() != 0 {
         return Err(SaveError::TrailingBytes);
@@ -167,6 +201,7 @@ pub fn load_world_bytes(bytes: &[u8]) -> Result<SimWorld, SaveError> {
         active_vessel_id,
         next_vessel_id,
         config,
+        sun,
     })
 }
 
@@ -212,6 +247,10 @@ impl<'a> Reader<'a> {
         let slice = self.read_bytes(8)?;
         let arr: [u8; 8] = slice.try_into().map_err(|_| SaveError::UnexpectedEof)?;
         Ok(u64::from_le_bytes(arr))
+    }
+
+    fn read_f32(&mut self) -> Result<f32, SaveError> {
+        Ok(f32::from_bits(self.read_u32()?))
     }
 
     fn read_f64(&mut self) -> Result<f64, SaveError> {
@@ -270,6 +309,10 @@ fn write_u32(out: &mut Vec<u8>, v: u32) {
 
 fn write_u64(out: &mut Vec<u8>, v: u64) {
     out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn write_f32(out: &mut Vec<u8>, v: f32) {
+    write_u32(out, v.to_bits());
 }
 
 fn write_f64(out: &mut Vec<u8>, v: f64) {
@@ -707,9 +750,10 @@ fn write_part_state(out: &mut Vec<u8>, p: &PartState) {
     write_bool(out, p.chute_deployed);
     write_f64(out, p.temperature_k);
     write_f64(out, p.heat_flux_w_m2);
+    write_f64(out, p.shield_occlusion);
 }
 
-fn read_part_state(r: &mut Reader<'_>) -> Result<PartState, SaveError> {
+fn read_part_state(r: &mut Reader<'_>, is_v5: bool) -> Result<PartState, SaveError> {
     Ok(PartState {
         instance_id: r.read_u64()?,
         parent_id: r.read_opt_u64()?,
@@ -730,6 +774,7 @@ fn read_part_state(r: &mut Reader<'_>) -> Result<PartState, SaveError> {
         chute_deployed: r.read_bool()?,
         temperature_k: r.read_f64()?,
         heat_flux_w_m2: r.read_f64()?,
+        shield_occlusion: if is_v5 { r.read_f64()? } else { 0.0 },
     })
 }
 
@@ -783,7 +828,7 @@ fn write_vessel(out: &mut Vec<u8>, v: &Vessel) {
     write_dvec2(out, v.control.rcs_translate);
 }
 
-fn read_vessel(r: &mut Reader<'_>) -> Result<Vessel, SaveError> {
+fn read_vessel(r: &mut Reader<'_>, is_v5: bool) -> Result<Vessel, SaveError> {
     let id = r.read_u64()?;
     let name = r.read_string()?;
     let is_debris = r.read_bool()?;
@@ -794,7 +839,7 @@ fn read_vessel(r: &mut Reader<'_>) -> Result<Vessel, SaveError> {
     let count = r.read_u32()? as usize;
     let mut parts = Vec::with_capacity(count.min(4096));
     for _ in 0..count {
-        parts.push(read_part_state(r)?);
+        parts.push(read_part_state(r, is_v5)?);
     }
     Ok(Vessel {
         id,
