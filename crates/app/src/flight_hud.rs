@@ -49,7 +49,7 @@ pub struct FlightHudText;
 pub struct FlightMissionFeedbackText;
 
 #[derive(Component)]
-pub(crate) struct FlightMissionFeedbackLabel;
+pub struct FlightMissionFeedbackLabel;
 
 #[derive(Component)]
 pub struct MissionChecklistPanel;
@@ -313,10 +313,10 @@ pub struct ThrottleThumb;
 pub struct ThrottlePercentText;
 
 #[derive(Component)]
-pub(crate) struct OnScreenControls;
+pub struct OnScreenControls;
 
 #[derive(Component)]
-pub(crate) struct RcsPad;
+pub struct RcsPad;
 
 #[derive(Component)]
 pub struct RcsTranslationButton(pub DVec2);
@@ -325,10 +325,10 @@ pub struct RcsTranslationButton(pub DVec2);
 pub struct SteerButton(pub f64);
 
 #[derive(Component)]
-pub(crate) struct FuelGaugeFill;
+pub struct FuelGaugeFill;
 
 #[derive(Component)]
-pub(crate) struct FlightSimBarText;
+pub struct FlightSimBarText;
 
 #[derive(Clone, Copy)]
 pub enum FlightUiAction {
@@ -1644,6 +1644,10 @@ fn spawn_modal_btn(
     });
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Keep the flight UI action dispatcher in one exhaustive match."
+)]
 pub fn apply_flight_ui_action(
     action: FlightUiAction,
     flight: &mut FlightSimState,
@@ -1930,6 +1934,10 @@ pub fn draw_navball_gizmo(
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Synchronize the related HUD components in one ECS system."
+)]
 pub fn update_flight_hud_and_badges(
     flight: &FlightSimState,
     clock: &FlightClock,
@@ -1982,10 +1990,10 @@ pub fn update_flight_hud_and_badges(
         gauge.width = percent((fuel_percent * 100.0) as f32);
     }
 
-    if let Ok(mut feedback_txt) = hud.mission_feedback_label_q.single_mut() {
-        if feedback_txt.0 != flight.mission_feedback {
-            feedback_txt.0.clone_from(&flight.mission_feedback);
-        }
+    if let Ok(mut feedback_txt) = hud.mission_feedback_label_q.single_mut()
+        && feedback_txt.0 != flight.mission_feedback
+    {
+        feedback_txt.0.clone_from(&flight.mission_feedback);
     }
 
     if let Ok(mut feedback_node) = hud.mission_feedback_q.single_mut() {

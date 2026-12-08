@@ -1648,8 +1648,8 @@ mod tests {
         world.active_vessel_id = Some(1);
 
         let prediction = world.predict_trajectory(1, PredictionOptions::default());
-        assert!(prediction.points_world.is_empty());
-        assert!(prediction.markers.is_empty());
+        assert_eq!(prediction.points_world, [] as [DVec2; 0]);
+        assert_eq!(prediction.markers, [] as [ApsisMarker; 0]);
     }
 
     #[test]

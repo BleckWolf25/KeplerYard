@@ -78,7 +78,7 @@ pub struct KeplerShadersPlugin;
 // ---------- DECLARATIONS / IMPLEMENTATION
 
 impl PartMaterial {
-    pub(crate) fn for_part(spec: &PartSpec, style: PartVisualStyle, selected: bool) -> Self {
+    pub(crate) const fn for_part(spec: &PartSpec, style: PartVisualStyle, selected: bool) -> Self {
         Self {
             base_color: Vec4::from_array(style.base_color),
             accent_color: Vec4::from_array(style.accent_color),

@@ -1282,6 +1282,8 @@ impl Plugin for MainMenuPlugin {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used)]
+
     use super::*;
 
     #[test]
@@ -1306,9 +1308,21 @@ mod tests {
         schedule.add_systems(sync_main_menu);
         schedule.run(&mut world);
 
-        assert_eq!(world.get::<Node>(panel).unwrap().display, Display::Flex);
-        assert_eq!(world.get::<Text>(title).unwrap().0, "New Mission");
-        assert_eq!(world.get::<Text>(system).unwrap().0, "Earth-Moon");
-        assert_eq!(world.get::<Text>(setting).unwrap().0, "OFF");
+        assert_eq!(
+            world.get::<Node>(panel).expect("panel node exists").display,
+            Display::Flex
+        );
+        assert_eq!(
+            world.get::<Text>(title).expect("title text exists").0,
+            "New Mission"
+        );
+        assert_eq!(
+            world.get::<Text>(system).expect("system text exists").0,
+            "Earth-Moon"
+        );
+        assert_eq!(
+            world.get::<Text>(setting).expect("setting text exists").0,
+            "OFF"
+        );
     }
 }

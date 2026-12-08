@@ -302,6 +302,8 @@ pub fn load_settings() -> Result<(bool, bool, bool), String> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used)]
+
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
