@@ -19,8 +19,8 @@ const PART_PREVIEW_PX: u32 = 112;
 const PART_PREVIEW_WORLD_SPAN: f32 = 4.0;
 const PART_PREVIEW_MODEL_SPAN: f32 = 3.2;
 const UI_ICON_PX: u32 = 32;
-const MENU_ART_WIDTH: u32 = 512;
-const MENU_ART_HEIGHT: u32 = 384;
+const MENU_ART_WIDTH: u32 = 1600;
+const MENU_ART_HEIGHT: u32 = 288;
 const UI_ICON_COLOR: [f32; 3] = [1.0, 1.0, 1.0];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -456,10 +456,10 @@ fn svg_color(color: [f32; 3]) -> String {
 
 fn rasterize_menu_scene() -> Image {
     let mut data = vec![0_u8; (MENU_ART_WIDTH * MENU_ART_HEIGHT * 4) as usize];
-    let planet_center = Vec2::new(350.0, 194.0);
-    let planet_radius = 126.0;
-    let orbit_center = Vec2::new(316.0, 194.0);
-    let orbit_radii = Vec2::new(184.0, 70.0);
+    let planet_center = Vec2::new(1220.0, 144.0);
+    let planet_radius = 96.0;
+    let orbit_center = Vec2::new(1220.0, 144.0);
+    let orbit_radii = Vec2::new(390.0, 104.0);
     let light = Vec3::new(-0.55, -0.45, 0.70).normalize();
 
     for py in 0..MENU_ART_HEIGHT {
@@ -468,8 +468,10 @@ fn rasterize_menu_scene() -> Image {
             let y = py as f32 + 0.5;
             let u = x / MENU_ART_WIDTH as f32;
             let v = y / MENU_ART_HEIGHT as f32;
-            let glow = (-(u - 0.70).powi(2) * 7.0 - (v - 0.50).powi(2) * 4.0).exp();
+            let glow = (-(u - 0.76).powi(2) * 12.0 - (v - 0.50).powi(2) * 5.0).exp();
             let mut color = Vec3::new(0.008, 0.017, 0.036) + Vec3::new(0.012, 0.035, 0.070) * glow;
+            let left_shade = 0.45 + (u / 0.70).clamp(0.0, 1.0) * 0.55;
+            color *= left_shade;
 
             let orbit =
                 ((x - orbit_center.x) / orbit_radii.x).hypot((y - orbit_center.y) / orbit_radii.y);
@@ -499,7 +501,7 @@ fn rasterize_menu_scene() -> Image {
                 color += Vec3::new(0.045, 0.16, 0.22) * limb.powf(7.0);
             }
 
-            let moon_offset = Vec2::new(x - 118.0, y - 116.0);
+            let moon_offset = Vec2::new(x - 890.0, y - 80.0);
             let moon_radius = 24.0;
             if moon_offset.length_squared() <= moon_radius * moon_radius {
                 let normal = Vec3::new(
@@ -539,6 +541,27 @@ fn rasterize_menu_scene() -> Image {
     )
 }
 
+pub fn menu_banner_cover_rect(container_size: Vec2) -> Option<Rect> {
+    if container_size.x <= 0.0 || container_size.y <= 0.0 {
+        return None;
+    }
+
+    let image_width = MENU_ART_WIDTH as f32;
+    let image_height = MENU_ART_HEIGHT as f32;
+    let image_aspect = image_width / image_height;
+    let container_aspect = container_size.x / container_size.y;
+
+    if container_aspect > image_aspect {
+        let cropped_height = image_width / container_aspect;
+        let top = (image_height - cropped_height) * 0.5;
+        Some(Rect::new(0.0, top, image_width, top + cropped_height))
+    } else {
+        let cropped_width = image_height * container_aspect;
+        let left = (image_width - cropped_width) * 0.5;
+        Some(Rect::new(left, 0.0, left + cropped_width, image_height))
+    }
+}
+
 fn put_pixel(buf: &mut [u8], idx: usize, r: f32, g: f32, b: f32, a: f32) {
     if let Some(slot) = buf.get_mut(idx..idx + 4) {
         slot[0] = (r.clamp(0.0, 1.0) * 255.0) as u8;
@@ -560,6 +583,34 @@ impl Plugin for PartIconsPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_scene_has_a_wide_banner_aspect_ratio() {
+        let image = rasterize_menu_scene();
+        let size = image.texture_descriptor.size;
+
+        assert!(size.width >= size.height * 5);
+    }
+
+    #[test]
+    fn menu_banner_cover_crops_vertical_edges_on_ultrawide_frames() {
+        let frame = Vec2::new(1200.0, 160.0);
+        let crop = menu_banner_cover_rect(frame).expect("positive frame dimensions");
+
+        assert_eq!(crop.min.x, 0.0);
+        assert_eq!(crop.max.x, MENU_ART_WIDTH as f32);
+        assert!((crop.width() / crop.height() - frame.x / frame.y).abs() < 0.001);
+    }
+
+    #[test]
+    fn menu_banner_cover_crops_horizontal_edges_on_narrower_frames() {
+        let frame = Vec2::new(900.0, 220.0);
+        let crop = menu_banner_cover_rect(frame).expect("positive frame dimensions");
+
+        assert_eq!(crop.min.y, 0.0);
+        assert_eq!(crop.max.y, MENU_ART_HEIGHT as f32);
+        assert!((crop.width() / crop.height() - frame.x / frame.y).abs() < 0.001);
+    }
 
     #[test]
     fn lucide_ui_icons_rasterize_visible_pixels() -> Result<(), String> {

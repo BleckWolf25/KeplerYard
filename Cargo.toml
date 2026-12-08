@@ -7,6 +7,10 @@ version = "1.0.0"
 edition = "2024"
 authors = ["BleckWolf25"]
 license = "MIT"
+description = "A 2D rocket engineering and orbital flight simulator"
+repository = "https://github.com/BleckWolf25/KeplerYard"
+keywords = ["space", "orbital-mechanics", "simulation", "rocket", "game"]
+categories = ["games"]
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

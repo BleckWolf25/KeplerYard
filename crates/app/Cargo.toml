@@ -4,9 +4,18 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
+description.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+default-run = "KeplerYard"
 
 [lints]
 workspace = true
+
+[[bin]]
+name = "KeplerYard"
+path = "src/main.rs"
 
 [dependencies]
 kepler_core = { package = "core", path = "../core", version = "1.0.0" }
@@ -15,6 +24,17 @@ ron = "0.12"
 serde = { version = "1.0", features = ["derive"] }
 lucide-static-svg = "1.88.0"
 resvg = { version = "0.51.0", default-features = false }
+winit = { version = "0.30.13", default-features = false }
+
+[build-dependencies]
+resvg = { version = "0.51.0", default-features = false }
+winres = "0.1.12"
+
+[package.metadata.kepleryard]
+product-name = "KeplerYard"
+application-id = "com.bleckwolf25.kepleryard"
+icon-source = "../../keplerYard-icon.svg"
+release-platform = "windows-x86_64"
 
 [features]
 default = []

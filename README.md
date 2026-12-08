@@ -56,6 +56,19 @@ KeplerYard combines an interactive Vehicle Assembly Building (VAB) with real-tim
 
    *(Or with `just`: `just dist`)*
 
+### Windows Portable Release
+
+On Windows, build a versioned portable ZIP with the executable, game assets,
+license, and README:
+
+```powershell
+.\scripts\package-windows.ps1
+```
+
+The archive is written to `dist/KeplerYard-<version>-windows-x86_64.zip`.
+Extract it before launching `KeplerYard.exe`; keep the `assets` folder beside
+the executable.
+
 ---
 
 ## 📝 Available Commands

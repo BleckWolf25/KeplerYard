@@ -1,6 +1,6 @@
 //! Main menu, mission setup, save selection, and persistent settings.
 
-use crate::part_icons::{PartIconRegistry, UiIconKind};
+use crate::part_icons::{PartIconRegistry, UiIconKind, menu_banner_cover_rect};
 use crate::save_io::{
     load_quicksave, load_quicksave_slot, load_settings, quicksave_exists, quicksave_slot_exists,
     save_settings,
@@ -39,6 +39,9 @@ struct MenuPageTitle;
 
 #[derive(Component)]
 struct MenuSystemSummary;
+
+#[derive(Component)]
+struct MenuBannerImage;
 
 #[derive(Component)]
 struct MenuSettingLabel(MenuSetting);
@@ -215,7 +218,7 @@ fn spawn_main_menu(
             BackgroundColor(MENU_BG),
         ))
         .with_children(|root| {
-            spawn_sidebar(root, icons);
+            spawn_sidebar(root, icons, launch_system);
 
             root.spawn(Node {
                 flex_direction: FlexDirection::Column,
@@ -240,12 +243,6 @@ fn spawn_main_menu(
                             Text::new("Flight Deck"),
                             TextFont::from_font_size(28.0),
                             TextColor(UI_TEXT),
-                        ));
-                        header.spawn((
-                            MenuSystemSummary,
-                            Text::new(launch_system.label()),
-                            TextFont::from_font_size(12.0),
-                            TextColor(UI_ACCENT),
                         ));
                     });
 
@@ -277,7 +274,11 @@ fn spawn_main_menu(
         });
 }
 
-fn spawn_sidebar(parent: &mut ChildSpawnerCommands<'_>, icons: &PartIconRegistry) {
+fn spawn_sidebar(
+    parent: &mut ChildSpawnerCommands<'_>,
+    icons: &PartIconRegistry,
+    launch_system: ActiveLaunchSystem,
+) {
     parent
         .spawn((
             Node {
@@ -359,22 +360,41 @@ fn spawn_sidebar(parent: &mut ChildSpawnerCommands<'_>, icons: &PartIconRegistry
                 ..default()
             });
 
-            sidebar.spawn((
-                Text::new("READY FOR FLIGHT"),
-                TextFont::from_font_size(10.0),
-                TextColor(UI_OK),
-            ));
-            spawn_menu_button(
-                sidebar,
-                icons,
-                "Build a Vehicle",
-                "Open the assembly editor",
-                Some(UiIconKind::RocketPreset),
-                MenuAction::OpenEditor,
-                MenuButtonKind::Primary,
-                percent(100.0),
-            );
+            spawn_sidebar_system_context(sidebar, icons, launch_system);
         });
+}
+
+fn spawn_sidebar_system_context(
+    parent: &mut ChildSpawnerCommands<'_>,
+    icons: &PartIconRegistry,
+    launch_system: ActiveLaunchSystem,
+) {
+    parent.spawn((
+        Text::new("READY FOR FLIGHT"),
+        TextFont::from_font_size(10.0),
+        TextColor(UI_OK),
+    ));
+    parent.spawn((
+        Text::new("ACTIVE SYSTEM"),
+        TextFont::from_font_size(10.0),
+        TextColor(MENU_MUTED),
+    ));
+    parent.spawn((
+        MenuSystemSummary,
+        Text::new(launch_system.label()),
+        TextFont::from_font_size(13.0),
+        TextColor(UI_TEXT),
+    ));
+    spawn_menu_button(
+        parent,
+        icons,
+        "Change System",
+        "Select a launch system",
+        Some(UiIconKind::Mission),
+        MenuAction::Navigate(MenuPage::Missions),
+        MenuButtonKind::Secondary,
+        percent(100.0),
+    );
 }
 
 fn spawn_overview_page(
@@ -390,73 +410,154 @@ fn spawn_overview_page(
                 flex_direction: FlexDirection::Column,
                 flex_grow: 1.0,
                 min_height: px(0.0),
-                row_gap: px(12.0),
+                row_gap: px(16.0),
                 overflow: Overflow::scroll_y(),
                 ..default()
             },
         ))
         .with_children(|page| {
-            page.spawn(Node {
+            spawn_overview_banner(page, icons);
+            spawn_overview_actions(page, icons, quicksave_available);
+            spawn_guided_programs(page, icons);
+        });
+}
+
+fn spawn_overview_banner(parent: &mut ChildSpawnerCommands<'_>, icons: &PartIconRegistry) {
+    parent
+        .spawn((
+            Node {
+                width: percent(100.0),
+                height: px(220.0),
+                min_height: px(220.0),
                 flex_direction: FlexDirection::Row,
-                flex_wrap: FlexWrap::Wrap,
                 align_items: AlignItems::Center,
-                justify_content: JustifyContent::SpaceBetween,
-                column_gap: px(20.0),
-                row_gap: px(18.0),
-                padding: UiRect::all(px(18.0)),
-                min_height: px(390.0),
+                padding: UiRect::all(px(20.0)),
                 border: UiRect::all(px(1.0)),
                 border_radius: BorderRadius::all(CornerRadius::circular(px(8.0))),
+                overflow: Overflow::clip(),
                 ..default()
-            })
-            .insert(BackgroundColor(MENU_PANEL))
-            .insert(uniform_border(MENU_LINE))
-            .with_children(|hero| {
-                hero.spawn(Node {
-                    flex_direction: FlexDirection::Column,
-                    flex_grow: 1.0,
+            },
+            BackgroundColor(MENU_PANEL),
+            uniform_border(MENU_LINE),
+        ))
+        .with_children(|banner| {
+            banner.spawn((
+                MenuBannerImage,
+                ImageNode::new(icons.menu_scene.clone()).with_mode(NodeImageMode::Stretch),
+                Pickable::IGNORE,
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(0.0),
+                    right: px(0.0),
+                    top: px(0.0),
+                    bottom: px(0.0),
+                    ..default()
+                },
+            ));
+
+            banner
+                .spawn(Node {
+                    width: percent(60.0),
                     min_width: px(300.0),
-                    row_gap: px(12.0),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(9.0),
                     ..default()
                 })
                 .with_children(|copy| {
                     copy.spawn((
-                        Text::new("FLIGHT DECK"),
+                        Text::new("SPACE CENTER"),
                         TextFont::from_font_size(10.0),
                         TextColor(UI_ACCENT),
                     ));
                     copy.spawn((
-                        Text::new("Ready for launch"),
-                        TextFont::from_font_size(32.0),
+                        Text::new("Plan your next flight"),
+                        TextFont::from_font_size(30.0),
                         TextColor(UI_TEXT),
                     ));
                     copy.spawn((
-                        Text::new(
-                            "Launch Kepler-I, continue a saved flight, or choose what to fly next.",
-                        ),
+                        Text::new("Select a system, start a guided program, or build a vehicle."),
                         TextFont::from_font_size(13.0),
                         TextColor(MENU_MUTED),
                         Node {
-                            max_width: px(420.0),
+                            max_width: px(500.0),
                             ..default()
                         },
                     ));
-                    spawn_overview_actions(copy, icons, quicksave_available);
+                    spawn_menu_button(
+                        copy,
+                        icons,
+                        "Choose a Mission",
+                        "Choose a launch system and guided flight program",
+                        Some(UiIconKind::Mission),
+                        MenuAction::Navigate(MenuPage::Missions),
+                        MenuButtonKind::Primary,
+                        percent(72.0),
+                    );
                 });
-
-                hero.spawn((
-                    ImageNode::new(icons.menu_scene.clone()),
-                    Pickable::IGNORE,
-                    Node {
-                        width: px(360.0),
-                        height: px(360.0),
-                        flex_shrink: 0.0,
-                        border_radius: BorderRadius::all(CornerRadius::circular(px(6.0))),
-                        ..default()
-                    },
-                ));
-            });
         });
+}
+
+fn spawn_guided_programs(parent: &mut ChildSpawnerCommands<'_>, icons: &PartIconRegistry) {
+    parent
+        .spawn(Node {
+            flex_direction: FlexDirection::Column,
+            row_gap: px(10.0),
+            ..default()
+        })
+        .with_children(|programs| {
+            programs.spawn((
+                Text::new("GUIDED PROGRAMS"),
+                TextFont::from_font_size(11.0),
+                TextColor(UI_ACCENT),
+            ));
+            programs.spawn((
+                Text::new("Start with a ready-made vehicle and a clear flight goal."),
+                TextFont::from_font_size(12.0),
+                TextColor(MENU_MUTED),
+            ));
+            programs
+                .spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    flex_wrap: FlexWrap::Wrap,
+                    align_items: AlignItems::Stretch,
+                    column_gap: px(12.0),
+                    row_gap: px(12.0),
+                    ..default()
+                })
+                .with_children(|cards| {
+                    spawn_mission_card(
+                        cards,
+                        icons,
+                        "ORBIT TRAINING",
+                        "Kepler-I",
+                        "Practice ascent, staging, and reaching a stable low orbit.",
+                        VehiclePreset::KeplerI,
+                        UiIconKind::RocketPreset,
+                    );
+                    spawn_mission_card(
+                        cards,
+                        icons,
+                        "LUNAR EXPEDITION",
+                        "Moon Explorer III",
+                        "Plan a lunar transfer, enter orbit, land, and recover.",
+                        VehiclePreset::MoonExplorer,
+                        UiIconKind::Launch,
+                    );
+                });
+        });
+}
+
+fn fit_menu_banner_images(
+    mut images: Query<'_, '_, (&ComputedNode, &mut ImageNode), With<MenuBannerImage>>,
+) {
+    for (node, mut image) in &mut images {
+        let Some(rect) = menu_banner_cover_rect(node.size()) else {
+            continue;
+        };
+        if image.rect != Some(rect) {
+            image.rect = Some(rect);
+        }
+    }
 }
 
 fn spawn_overview_actions(
@@ -464,54 +565,51 @@ fn spawn_overview_actions(
     icons: &PartIconRegistry,
     quicksave_available: bool,
 ) {
-    spawn_menu_button(
-        parent,
-        icons,
-        "Launch Kepler-I",
-        "Start a guided flight with the two-stage launcher",
-        Some(UiIconKind::Launch),
-        MenuAction::LaunchPreset(VehiclePreset::KeplerI),
-        MenuButtonKind::Primary,
-        percent(100.0),
-    );
-    if quicksave_available {
-        spawn_menu_button(
-            parent,
-            icons,
-            "Continue Flight",
-            "Load the latest quicksave",
-            Some(UiIconKind::Load),
-            MenuAction::ContinueQuickSave,
-            MenuButtonKind::Secondary,
-            percent(100.0),
-        );
-    } else {
-        parent.spawn((
-            Text::new("No quicksave yet. Save a flight with F5 to continue it here."),
-            TextFont::from_font_size(11.0),
-            TextColor(MENU_MUTED),
-        ));
-    }
-    spawn_menu_button(
-        parent,
-        icons,
-        "Choose a Mission",
-        "Select a launch system and mission vehicle",
-        Some(UiIconKind::Mission),
-        MenuAction::Navigate(MenuPage::Missions),
-        MenuButtonKind::Secondary,
-        percent(100.0),
-    );
-    spawn_menu_button(
-        parent,
-        icons,
-        "Build a Vehicle",
-        "Open the vehicle assembly editor",
-        Some(UiIconKind::RocketPreset),
-        MenuAction::OpenEditor,
-        MenuButtonKind::Secondary,
-        percent(100.0),
-    );
+    parent
+        .spawn(Node {
+            width: percent(100.0),
+            flex_direction: FlexDirection::Row,
+            flex_wrap: FlexWrap::Wrap,
+            column_gap: px(12.0),
+            row_gap: px(8.0),
+            ..default()
+        })
+        .with_children(|actions| {
+            if quicksave_available {
+                spawn_menu_button(
+                    actions,
+                    icons,
+                    "Continue Flight",
+                    "Load the latest quicksave",
+                    Some(UiIconKind::Load),
+                    MenuAction::ContinueQuickSave,
+                    MenuButtonKind::Secondary,
+                    percent(49.0),
+                );
+            } else {
+                actions.spawn((
+                    Text::new("No quicksave yet. Save a flight with F5 to continue it here."),
+                    TextFont::from_font_size(11.0),
+                    TextColor(MENU_MUTED),
+                    Node {
+                        width: percent(49.0),
+                        min_height: px(48.0),
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                ));
+            }
+            spawn_menu_button(
+                actions,
+                icons,
+                "Build a Vehicle",
+                "Open the vehicle assembly editor",
+                Some(UiIconKind::RocketPreset),
+                MenuAction::OpenEditor,
+                MenuButtonKind::Secondary,
+                percent(49.0),
+            );
+        });
 }
 
 fn spawn_missions_page(parent: &mut ChildSpawnerCommands<'_>, icons: &PartIconRegistry) {
@@ -1274,6 +1372,7 @@ impl Plugin for MainMenuPlugin {
                     sync_main_menu,
                     style_menu_buttons,
                     handle_main_menu_shortcuts,
+                    fit_menu_banner_images,
                 )
                     .run_if(in_state(GameMode::Menu)),
             );
@@ -1293,7 +1392,7 @@ mod tests {
             page: MenuPage::Missions,
         });
         world.insert_resource(AppSettings::default());
-        world.insert_resource(ActiveLaunchSystem::default());
+        world.insert_resource(ActiveLaunchSystem::KeplerMoon);
 
         let panel = world
             .spawn((MenuPagePanel(MenuPage::Missions), Node::default()))
@@ -1318,7 +1417,7 @@ mod tests {
         );
         assert_eq!(
             world.get::<Text>(system).expect("system text exists").0,
-            "Earth-Moon"
+            "Kepler Prime-Moon"
         );
         assert_eq!(
             world.get::<Text>(setting).expect("setting text exists").0,
