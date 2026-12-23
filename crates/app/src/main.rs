@@ -28,8 +28,8 @@ use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 use winit::window::Icon;
 
-const WINDOW_ICON_SIZE: u32 = 64;
-const WINDOW_ICON_RGBA: &[u8] =
+pub(crate) const WINDOW_ICON_SIZE: u32 = 64;
+pub(crate) const WINDOW_ICON_RGBA: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/kepleryard-window-icon.rgba"));
 
 // ---------- DECLARATIONS / IMPLEMENTATION
@@ -47,6 +47,7 @@ mod save_io;
 mod shaders;
 mod state;
 mod ui_kit;
+mod window_bar;
 
 fn toggle_fullscreen(
     keys: Res<'_, ButtonInput<KeyCode>>,
@@ -69,6 +70,7 @@ fn toggle_fullscreen(
             settings.borderless_fullscreen,
             settings.show_tutorial,
             settings.show_on_screen_controls,
+            settings.custom_window_bar,
         ) {
             warn!("Could not save settings: {err}");
         }
@@ -162,6 +164,7 @@ fn main() -> Result<(), Error> {
             camera::FloatingCameraPlugin,
             editor::EditorPlugin,
             flight::FlightPlugin,
+            window_bar::WindowBarPlugin,
         ))
         .add_systems(Update, (toggle_fullscreen, set_window_icon))
         .run();

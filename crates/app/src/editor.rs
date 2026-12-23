@@ -38,6 +38,7 @@ use crate::ui_kit::{
     LAUNCH_BORDER, Tooltip, UI_ACCENT, UI_CARD, UI_DIM, UI_OK, UI_SURFACE, UI_TEXT, button_bundle,
     divider_bundle, panel_bundle, text_button,
 };
+use crate::window_bar::WindowTopInset;
 use bevy::ecs::system::SystemParam;
 use bevy::input::ButtonState;
 use bevy::input::keyboard::KeyboardInput;
@@ -552,6 +553,7 @@ fn spawn_editor_ui(commands: &mut Commands<'_, '_>, icons: &PartIconRegistry) {
     commands
         .spawn((
             EditorEntity,
+            WindowTopInset { base_px: 12.0 },
             Node {
                 position_type: PositionType::Absolute,
                 left: px(12.0),
@@ -667,6 +669,7 @@ fn spawn_editor_ui(commands: &mut Commands<'_, '_>, icons: &PartIconRegistry) {
     commands
         .spawn((
             EditorEntity,
+            WindowTopInset { base_px: 12.0 },
             Pickable::IGNORE,
             Node {
                 position_type: PositionType::Absolute,
@@ -746,6 +749,7 @@ fn spawn_editor_ui(commands: &mut Commands<'_, '_>, icons: &PartIconRegistry) {
     commands
         .spawn((
             EditorEntity,
+            WindowTopInset { base_px: 62.0 },
             Pickable::IGNORE,
             Node {
                 position_type: PositionType::Absolute,
@@ -918,6 +922,7 @@ fn spawn_editor_ui(commands: &mut Commands<'_, '_>, icons: &PartIconRegistry) {
     commands
         .spawn((
             EditorEntity,
+            WindowTopInset { base_px: 12.0 },
             Node {
                 position_type: PositionType::Absolute,
                 right: px(12.0),

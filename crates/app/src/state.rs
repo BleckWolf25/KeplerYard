@@ -40,10 +40,12 @@ pub enum GameMode {
 }
 
 #[derive(Resource, Clone, Copy, Debug)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct AppSettings {
     pub borderless_fullscreen: bool,
     pub show_tutorial: bool,
     pub show_on_screen_controls: bool,
+    pub custom_window_bar: bool,
 }
 
 impl Default for AppSettings {
@@ -52,6 +54,7 @@ impl Default for AppSettings {
             borderless_fullscreen: false,
             show_tutorial: true,
             show_on_screen_controls: true,
+            custom_window_bar: true,
         }
     }
 }

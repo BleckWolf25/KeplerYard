@@ -81,10 +81,14 @@ pub enum UiIconKind {
     Copy,
     Crossfeed,
     Delete,
+    WindowMinimize,
+    WindowMaximize,
+    WindowRestore,
+    WindowClose,
 }
 
 impl UiIconKind {
-    const ALL: [Self; 42] = [
+    const ALL: [Self; 46] = [
         Self::All,
         Self::Command,
         Self::Propulsion,
@@ -127,6 +131,10 @@ impl UiIconKind {
         Self::Copy,
         Self::Crossfeed,
         Self::Delete,
+        Self::WindowMinimize,
+        Self::WindowMaximize,
+        Self::WindowRestore,
+        Self::WindowClose,
     ];
 
     pub const fn from_category(category: PartCategory) -> Self {
@@ -176,9 +184,12 @@ impl UiIconKind {
             Self::Expand => Icon::ChevronDown,
             Self::Collapse => Icon::ChevronUp,
             Self::Flip => Icon::ArrowLeftRight,
-            Self::Copy => Icon::Copy,
+            Self::Copy | Self::WindowRestore => Icon::Copy,
             Self::Crossfeed => Icon::Fuel,
             Self::Delete => Icon::Trash,
+            Self::WindowMinimize => Icon::Minus,
+            Self::WindowMaximize => Icon::Square,
+            Self::WindowClose => Icon::X,
         }
     }
 }
@@ -187,6 +198,7 @@ impl UiIconKind {
 pub struct PartIconRegistry {
     pub part_previews: HashMap<String, Handle<Image>>,
     pub ui_icons: HashMap<UiIconKind, Handle<Image>>,
+    pub app_icon: Handle<Image>,
     pub menu_scene: Handle<Image>,
     last_catalog_len: usize,
 }
@@ -207,9 +219,11 @@ impl FromWorld for PartIconRegistry {
         let catalog = world.resource::<LivePartCatalog>().clone();
         let mut images = world.resource_mut::<Assets<Image>>();
         let menu_scene = images.add(rasterize_menu_scene());
+        let app_icon = images.add(app_icon_image());
         let mut registry = Self {
             part_previews: HashMap::new(),
             ui_icons: HashMap::new(),
+            app_icon,
             menu_scene,
             last_catalog_len: 0,
         };
@@ -461,6 +475,20 @@ fn rasterize_svg_image(svg: &str, size: u32) -> Result<Image, String> {
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     ))
+}
+
+fn app_icon_image() -> Image {
+    Image::new(
+        Extent3d {
+            width: crate::WINDOW_ICON_SIZE,
+            height: crate::WINDOW_ICON_SIZE,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        crate::WINDOW_ICON_RGBA.to_vec(),
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    )
 }
 
 fn svg_color(color: [f32; 3]) -> String {

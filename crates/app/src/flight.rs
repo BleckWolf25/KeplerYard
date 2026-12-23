@@ -871,6 +871,7 @@ fn step_flight_controls_and_physics(
             settings.borderless_fullscreen,
             settings.show_tutorial,
             settings.show_on_screen_controls,
+            settings.custom_window_bar,
         ) {
             warn!("Could not save on-screen control preference: {err}");
         }

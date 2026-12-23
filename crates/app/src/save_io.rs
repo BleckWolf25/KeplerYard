@@ -260,31 +260,37 @@ fn is_regular_file(path: &Path) -> Result<bool, String> {
     }
 }
 
+#[allow(clippy::fn_params_excessive_bools)]
 pub fn save_settings(
     borderless_fullscreen: bool,
     show_tutorial: bool,
     show_on_screen_controls: bool,
+    custom_window_bar: bool,
 ) -> Result<(), String> {
     let dir = save_directory()?;
     let text = format!(
         "borderless_fullscreen={borderless_fullscreen}\n\
          show_tutorial={show_tutorial}\n\
-         show_on_screen_controls={show_on_screen_controls}\n"
+         show_on_screen_controls={show_on_screen_controls}\n\
+         custom_window_bar={custom_window_bar}\n"
     );
     fs::write(dir.join(SETTINGS_FILE), text).map_err(|e| format!("failed to write settings: {e}"))
 }
 
-pub fn load_settings() -> Result<(bool, bool, bool), String> {
+pub fn load_settings() -> Result<(bool, bool, bool, bool), String> {
     let dir = save_directory()?;
     let path = dir.join(SETTINGS_FILE);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok((false, true, true)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((false, true, true, true));
+        }
         Err(err) => return Err(format!("failed to read settings {}: {err}", path.display())),
     };
     let mut fullscreen = false;
     let mut tutorial = true;
     let mut show_on_screen_controls = true;
+    let mut custom_window_bar = true;
     for line in text.lines() {
         if let Some((key, value)) = line.split_once('=')
             && let Ok(enabled) = value.parse::<bool>()
@@ -293,11 +299,12 @@ pub fn load_settings() -> Result<(bool, bool, bool), String> {
                 "borderless_fullscreen" => fullscreen = enabled,
                 "show_tutorial" => tutorial = enabled,
                 "show_on_screen_controls" => show_on_screen_controls = enabled,
+                "custom_window_bar" => custom_window_bar = enabled,
                 _ => {}
             }
         }
     }
-    Ok((fullscreen, tutorial, show_on_screen_controls))
+    Ok((fullscreen, tutorial, show_on_screen_controls, custom_window_bar))
 }
 
 #[cfg(test)]

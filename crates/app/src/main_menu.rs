@@ -29,6 +29,7 @@ use crate::ui_kit::{
     BORDER_SELECTED, BTN_BG, BTN_BG_ACTIVE, BTN_BG_HOVER, BTN_BG_PRIMARY, BTN_BG_PRIMARY_HOVER,
     BTN_BG_PRIMARY_PRESSED, BTN_BORDER, Tooltip, UI_ACCENT, UI_OK, UI_TEXT,
 };
+use crate::window_bar::WindowPaddingTopInset;
 use bevy::ecs::system::SystemParam;
 use bevy::picking::Pickable;
 use bevy::picking::hover::Hovered;
@@ -94,6 +95,7 @@ enum MenuButtonKind {
 #[derive(Clone, Copy)]
 enum MenuSetting {
     Fullscreen,
+    WindowBar,
     MissionGuidance,
     FlightControls,
 }
@@ -157,10 +159,11 @@ fn setup_main_menu(
     icons: Res<'_, PartIconRegistry>,
 ) {
     let settings_status = match load_settings() {
-        Ok((fullscreen, tutorial, show_on_screen_controls)) => {
+        Ok((fullscreen, tutorial, show_on_screen_controls, custom_window_bar)) => {
             settings.borderless_fullscreen = fullscreen;
             settings.show_tutorial = tutorial;
             settings.show_on_screen_controls = show_on_screen_controls;
+            settings.custom_window_bar = custom_window_bar;
             String::new()
         }
         Err(err) => {
@@ -226,6 +229,7 @@ fn spawn_main_menu(
     commands
         .spawn((
             MainMenuEntity,
+            WindowPaddingTopInset { base_px: 20.0 },
             Node {
                 width: percent(100.0),
                 height: percent(100.0),
@@ -938,6 +942,14 @@ fn spawn_settings_page(parent: &mut ChildSpawnerCommands<'_>, settings: AppSetti
             );
             spawn_setting_row(
                 page,
+                "DISPLAY",
+                "Custom window bar",
+                "Use the in-game title bar. Turn off to use the system title bar.",
+                MenuSetting::WindowBar,
+                settings.custom_window_bar,
+            );
+            spawn_setting_row(
+                page,
                 "GUIDANCE",
                 "Mission checklist",
                 "Show completed goals and your next milestone during flight.",
@@ -1215,6 +1227,9 @@ fn toggle_setting(setting: MenuSetting, context: &mut MenuActionContext<'_, '_>)
             };
             context.settings.borderless_fullscreen = next_value;
         }
+        MenuSetting::WindowBar => {
+            context.settings.custom_window_bar = !context.settings.custom_window_bar;
+        }
         MenuSetting::MissionGuidance => {
             context.settings.show_tutorial = !context.settings.show_tutorial;
         }
@@ -1227,6 +1242,7 @@ fn toggle_setting(setting: MenuSetting, context: &mut MenuActionContext<'_, '_>)
         context.settings.borderless_fullscreen,
         context.settings.show_tutorial,
         context.settings.show_on_screen_controls,
+        context.settings.custom_window_bar,
     ) {
         Ok(()) => String::from("Settings saved."),
         Err(err) => {
@@ -1307,6 +1323,7 @@ fn sync_main_menu(
     for (setting, mut label) in &mut setting_labels {
         let value = match setting.0 {
             MenuSetting::Fullscreen => settings.borderless_fullscreen,
+            MenuSetting::WindowBar => settings.custom_window_bar,
             MenuSetting::MissionGuidance => settings.show_tutorial,
             MenuSetting::FlightControls => settings.show_on_screen_controls,
         };

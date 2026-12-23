@@ -29,6 +29,7 @@ use crate::ui_kit::{
     BORDER_SELECTED, BTN_BG, BTN_BG_HOVER, BTN_BG_PRESSED, BTN_BORDER, CARD_BG, MODAL_BACKDROP,
     PANEL_BG, PANEL_BG_DEEP, TRACK_BG, Tooltip, UI_ACCENT, UI_DIM, UI_OK, UI_TEXT,
 };
+use crate::window_bar::WindowTopInset;
 use bevy::ecs::system::SystemParam;
 use bevy::picking::Pickable;
 use bevy::picking::hover::Hovered;
@@ -606,6 +607,7 @@ pub fn spawn_flight_hud_ui(
         .spawn((
             FlightEntity,
             FlightMissionFeedbackText,
+            WindowTopInset { base_px: 58.0 },
             Pickable::IGNORE,
             Node {
                 position_type: PositionType::Absolute,
@@ -642,6 +644,7 @@ pub fn spawn_flight_hud_ui(
     commands
         .spawn((
             FlightEntity,
+            WindowTopInset { base_px: 12.0 },
             Pickable::IGNORE,
             Node {
                 position_type: PositionType::Absolute,
@@ -714,6 +717,7 @@ pub fn spawn_flight_hud_ui(
     commands
         .spawn((
             FlightEntity,
+            WindowTopInset { base_px: 78.0 },
             Node {
                 position_type: PositionType::Absolute,
                 right: px(12.0),
@@ -1008,6 +1012,7 @@ pub fn spawn_flight_hud_ui(
     commands.spawn((
         FlightEntity,
         FlightControlsText,
+        WindowTopInset { base_px: 155.0 },
         Node {
             position_type: PositionType::Absolute,
             display: Display::None,
@@ -1035,6 +1040,7 @@ pub fn spawn_flight_hud_ui(
     commands
         .spawn((
             FlightEntity,
+            WindowTopInset { base_px: 12.0 },
             Node {
                 position_type: PositionType::Absolute,
                 left: px(12.0),
@@ -1688,6 +1694,7 @@ pub fn apply_flight_ui_action(
                 settings.borderless_fullscreen,
                 settings.show_tutorial,
                 settings.show_on_screen_controls,
+                settings.custom_window_bar,
             ) {
                 warn!("Could not save on-screen control preference: {err}");
             }
