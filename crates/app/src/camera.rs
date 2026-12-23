@@ -32,7 +32,9 @@ use bevy::prelude::*;
 const EDITOR_MIN_LOG_SCALE: f32 = -5.6;
 const EDITOR_MAX_LOG_SCALE: f32 = -1.1;
 const FLIGHT_MIN_LOG_SCALE: f32 = -5.4;
-const FLIGHT_MAX_LOG_SCALE: f32 = 19.8;
+// Orthographic scale is metres per pixel: e^13.6 * ~1030 px spans about 830,000 km,
+// enough to frame the whole Earth-Moon system without shrinking it to sub-pixel size.
+const FLIGHT_MAX_LOG_SCALE: f32 = 13.6;
 
 // ---------- TYPES
 

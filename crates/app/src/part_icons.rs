@@ -1,5 +1,19 @@
-//! Lucide controls and editor-mesh previews for the parts catalog.
-
+//! @file part_icons.rs
+//!
+//! @version 1.0.1
+//! @author BleckWolf25
+//! @license MIT
+//!
+//! @summary Creates and manages procedural part preview icons and UI icons for the editor and flight HUD
+//!
+//! @description
+//! Procedurally generates part preview icons for the VAB editor and UI icons for the flight HUD. 
+//! The part previews are rendered to offscreen textures using a dedicated 2D camera and 
+//! orthographic projection, while the UI icons are rasterized from embedded Lucide SVGs.
+//!
+//! @since 09/12/2026
+//! @updated 23/12/2026
+// ---------- IMPORTS
 use crate::procedural_mesh::build_part_mesh;
 use crate::shaders::PartMaterial;
 use crate::state::{GameMode, LivePartCatalog};

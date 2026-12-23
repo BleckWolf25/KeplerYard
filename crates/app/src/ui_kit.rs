@@ -1,10 +1,10 @@
 //! @file `ui_kit.rs`
 //!
-//! @version 1.0.1
+//! @version 1.1.0
 //! @author `BleckWolf25`
 //! @license MIT
 //!
-//! @summary Shared UI building blocks: consistent buttons, panels, and mouse-hover tooltips
+//! @summary Shared UI palette and building blocks: consistent buttons, panels, and tooltips
 //!
 //! @description
 //! Gives the VAB editor and the flight HUD one visual language. Provides a themed button bundle,
@@ -13,8 +13,7 @@
 //! without cluttering the screen.
 //!
 //! @since 21/11/2026
-//! @updated 21/11/2026
-
+//! @updated 23/12/2026
 // ---------- IMPORTS
 
 use crate::state::uniform_border;
@@ -24,7 +23,6 @@ use bevy::prelude::*;
 use bevy::ui_widgets::Button;
 
 // ---------- CONSTANTS
-
 pub const UI_TEXT: Color = Color::srgb(0.88, 0.96, 1.0);
 pub const UI_ACCENT: Color = Color::srgb(1.0, 0.68, 0.26);
 pub const UI_OK: Color = Color::srgb(0.35, 0.95, 0.72);
@@ -32,10 +30,32 @@ pub const UI_OK: Color = Color::srgb(0.35, 0.95, 0.72);
 pub const UI_WARN: Color = Color::srgb(0.95, 0.80, 0.25);
 pub const UI_DIM: Color = Color::srgba(0.68, 0.82, 0.92, 0.85);
 
+// Surfaces & panels
+pub const PANEL_BG: Color = Color::srgba(0.04, 0.07, 0.12, 0.92);
+pub const PANEL_BG_DEEP: Color = Color::srgba(0.03, 0.06, 0.11, 0.88);
+pub const CARD_BG: Color = Color::srgba(0.04, 0.08, 0.14, 0.97);
+pub const UI_SURFACE: Color = Color::srgba(0.035, 0.052, 0.078, 0.96);
+pub const UI_CARD: Color = Color::srgba(0.052, 0.074, 0.105, 0.98);
+pub const MODAL_BACKDROP: Color = Color::srgba(0.01, 0.02, 0.05, 0.72);
+pub const TRACK_BG: Color = Color::srgba(0.16, 0.21, 0.26, 0.95);
+
+// Buttons
 pub const BTN_BG: Color = Color::srgba(0.06, 0.09, 0.13, 0.96);
+pub const BTN_BG_HOVER: Color = Color::srgba(0.10, 0.13, 0.17, 0.98);
+pub const BTN_BG_PRESSED: Color = Color::srgba(0.28, 0.18, 0.08, 0.98);
+pub const BTN_BG_PRIMARY: Color = Color::srgba(0.26, 0.15, 0.055, 0.98);
+pub const BTN_BG_PRIMARY_HOVER: Color = Color::srgba(0.20, 0.14, 0.075, 0.98);
+pub const BTN_BG_PRIMARY_PRESSED: Color = Color::srgba(0.38, 0.22, 0.08, 0.99);
+pub const BTN_BG_ACTIVE: Color = Color::srgba(0.18, 0.12, 0.055, 0.98);
 pub const BTN_BORDER: Color = Color::srgba(1.0, 0.66, 0.24, 0.54);
-#[allow(dead_code)]
 pub const BORDER_SELECTED: Color = Color::srgba(1.0, 0.68, 0.26, 0.96);
+pub const LAUNCH_BG: Color = Color::srgba(0.10, 0.45, 0.30, 0.96);
+pub const LAUNCH_BORDER: Color = Color::srgba(0.28, 0.96, 0.62, 0.9);
+
+// Destructive actions
+pub const DANGER_BG: Color = Color::srgba(0.32, 0.10, 0.12, 0.92);
+pub const DANGER_BORDER: Color = Color::srgba(0.92, 0.34, 0.34, 0.7);
+pub const DANGER_TEXT: Color = Color::srgb(1.0, 0.78, 0.78);
 
 const TOOLTIP_DELAY_S: f32 = 0.35;
 const TOOLTIP_WIDTH_PX: f32 = 300.0;
@@ -109,8 +129,8 @@ pub fn panel_bundle() -> impl Bundle {
             border_radius: BorderRadius::all(CornerRadius::circular(px(6.0))),
             ..default()
         },
-        BackgroundColor(Color::srgba(0.04, 0.07, 0.12, 0.92)),
-        uniform_border(Color::srgba(1.0, 0.66, 0.24, 0.55)),
+        BackgroundColor(PANEL_BG),
+        uniform_border(BTN_BORDER),
     )
 }
 

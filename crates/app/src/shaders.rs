@@ -1,6 +1,6 @@
 //! @file shaders.rs
 //!
-//! @version 2.0.0
+//! @version 2.1.0
 //! @author `BleckWolf25`
 //! @license MIT
 //!
@@ -14,7 +14,7 @@
 //! `StarfieldMaterial` (HDR star catalog + sun disk), and `TrajectoryMaterial` (dashed/comet arcs).
 //!
 //! @since 21/11/2026
-//! @updated 08/12/2026
+//! @updated 23/12/2026
 
 // ---------- IMPORTS
 
@@ -97,6 +97,8 @@ pub struct PartMaterial {
     pub sun_color: Vec4,
     #[uniform(0)]
     pub ambient_sh: [Vec4; 9],
+    #[uniform(0)]
+    pub orient: Vec4,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
@@ -168,6 +170,7 @@ impl PartMaterial {
             sun_dir: Vec4::new(-0.55, 0.35, 0.76, 2.2),
             sun_color: Vec4::new(1.0, 0.96, 0.92, 293.15),
             ambient_sh: studio_ambient_sh(),
+            orient: Vec4::new(1.0, 0.0, 0.0, 0.0),
         }
     }
 
@@ -182,6 +185,7 @@ impl PartMaterial {
             sun_dir: Vec4::new(0.0, 0.0, 1.0, 1.0),
             sun_color: Vec4::new(1.0, 1.0, 1.0, 293.15),
             ambient_sh: [Vec4::ZERO; 9],
+            orient: Vec4::new(1.0, 0.0, 0.0, 0.0),
         }
     }
 }
@@ -357,7 +361,7 @@ fn splat_star_psf(pixels: &mut [[f32; 3]], w: usize, h: usize, u: f32, v: f32, m
     let lum = 2.512_f32.powf(1.5 - mag).clamp(0.04, 14.0);
     let col = bv_to_linear_rgb(bv);
     let radius_px: i32 = if mag < 1.5 { 3 } else { 2 };
-    let sigma_sq = if mag < 1.5 { 0.85 } else { 0.48 };
+    let sigma_sq = if mag < 1.5 { 0.80 } else { 0.34 };
 
     let ix0 = cx.floor() as i32;
     let iy0 = cy.floor() as i32;
@@ -440,9 +444,9 @@ pub fn build_star_catalog_image() -> Image {
         splat_star_psf(&mut pixels, w, h, u, v, mag, bv);
     }
 
-    // 1,600 background catalog stars with realistic magnitude & B-V distribution
+    // Background catalog stars with realistic magnitude & B-V distribution
     let mut rng = SplitMix64::new(0x57A4_CA7A_1060_2026);
-    for _ in 0..1_600 {
+    for _ in 0..2_800 {
         let u = rng.next_f64() as f32;
         let v = rng.next_f64() as f32;
         let m_raw = rng.next_f64() as f32;

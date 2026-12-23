@@ -1,6 +1,6 @@
 //! @file `procedural_mesh.rs`
 //!
-//! @version 1.3.0
+//! @version 1.3.1
 //! @author `BleckWolf25`
 //! @license MIT
 //!
@@ -12,7 +12,7 @@
 //! landing struts, parachute canisters, and multi-gore deployed canopies.
 //!
 //! @since 21/11/2026
-//! @updated 21/11/2026
+//! @updated 23/12/2026
 
 // ---------- IMPORTS
 
@@ -20,10 +20,6 @@ use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use kepler_core::PartShape;
-
-// ---------- CONSTANTS
-
-// ---------- TYPES
 
 // ---------- DECLARATIONS / IMPLEMENTATION
 

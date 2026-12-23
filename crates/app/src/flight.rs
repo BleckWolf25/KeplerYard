@@ -570,6 +570,14 @@ fn spawn_trajectory_and_ghost_visuals(
     ));
 }
 
+/// Half-size of the square quad that covers a body disc plus its atmosphere halo.
+fn body_quad_half_span(body: &kepler_core::CelestialBody) -> f32 {
+    let atmo_pad = body
+        .atmosphere
+        .map_or(body.radius_m * 0.006 + 2_000.0, |a| a.max_altitude_m * 1.5);
+    ((body.radius_m + atmo_pad) * 1.06) as f32
+}
+
 fn spawn_celestial_quads(
     commands: &mut Commands<'_, '_>,
     world: &SimWorld,
@@ -599,8 +607,8 @@ fn spawn_celestial_quads(
                     m_beta,
                 ));
                 (
-                    Vec4::new(0.08, 0.16, 0.28, 1.0),
-                    Vec4::new(0.24, 0.64, 1.00, 1.0),
+                    Vec4::new(0.06, 0.19, 0.40, 1.0),
+                    Vec4::new(0.26, 0.60, 1.00, 1.0),
                     sh as f32,
                     ma as f32,
                     -10.0,
@@ -624,7 +632,7 @@ fn spawn_celestial_quads(
 
         let mat = assets.atmo_mats.add(AtmosphereMaterial {
             planet_params: Vec4::new(0.0, body.radius_m as f32, 0.0, body.radius_m as f32),
-            atmo_params: Vec4::new(scale_h, max_atmo, 0.0, 4_000_000.0),
+            atmo_params: Vec4::new(scale_h, max_atmo, 0.0, 100.0),
             surface_color,
             atmo_color,
             sun_and_detail: Vec4::new(sun_dir.x, sun_dir.y, body.id as f32, sun_lum),
@@ -637,12 +645,17 @@ fn spawn_celestial_quads(
             mie_params: Vec4::new(mie_beta as f32, 0.76, scale_h * 0.16, 1.0),
             transmittance_lut: lut_handle,
         });
+        let half_span = body_quad_half_span(body);
         commands.spawn((
             FlightEntity,
             FlightBodyQuad { body_id: body.id },
             Mesh2d(quad_mesh),
             MeshMaterial2d(mat),
-            Transform::from_xyz(0.0, 0.0, z).with_scale(Vec3::new(4_000_000.0, 4_000_000.0, 1.0)),
+            Transform::from_xyz(0.0, 0.0, z).with_scale(Vec3::new(
+                half_span * 2.0,
+                half_span * 2.0,
+                1.0,
+            )),
         ));
     }
 }
@@ -1198,10 +1211,12 @@ fn step_flight_controls_and_physics(
         if flight.maneuver.enabled {
             flight.maneuver.lead_time_s = (flight.maneuver.lead_time_s - sim_dt).max(0.0);
         }
+        // Mission time only runs once the craft has actually left its body (relative motion,
+        // not barycentric world velocity, so sitting on the pad never counts).
         let vessel_active = flight
             .world
             .active_vessel()
-            .is_some_and(|v| !v.landed && !v.crashed && v.vel.length_squared() > 0.25);
+            .is_some_and(|v| !v.landed && !v.crashed);
         if vessel_active {
             flight.mission_elapsed_s += sim_dt;
         }
@@ -1484,7 +1499,8 @@ fn sync_flight_visuals_and_hud(
 
     let elapsed = state.time.elapsed_secs();
     let ortho_scale = state.zoom.log_scale.exp();
-    let quad_span = (ortho_scale * 3400.0).clamp(600.0, 65_000_000.0);
+    // Orthographic scale is metres per pixel, so the visible half-height is scale * height / 2.
+    let view_half_m = ortho_scale * state.windows.single().map_or(1030.0_f32, Window::height) * 0.5;
     let sun_opt = state.flight.world.sun;
     let sun_lum = sun_opt.map_or(20.0, |s| s.luminance);
     let sun_rgb = sun_opt.map_or([1.0, 0.96, 0.90], |s| s.color_rgb);
@@ -1499,9 +1515,11 @@ fn sync_flight_visuals_and_hud(
         else {
             continue;
         };
-        tf.translation.x = 0.0;
-        tf.translation.y = 0.0;
-        tf.scale = Vec3::new(quad_span, quad_span, 1.0);
+        let body_render = world_to_render_vec2(body.pos, *origin);
+        tf.translation.x = body_render.x;
+        tf.translation.y = body_render.y;
+        let half_span = body_quad_half_span(body);
+        tf.scale = Vec3::new(half_span * 2.0, half_span * 2.0, 1.0);
 
         let u_rel = origin.origin_m - body.pos;
         let r_cam = u_rel.length();
@@ -1519,7 +1537,7 @@ fn sync_flight_visuals_and_hud(
             let (sh, ma) = body.atmosphere.map_or((1.0_f32, 0.0_f32), |a| {
                 (a.scale_height_m as f32, a.max_altitude_m as f32)
             });
-            mat.atmo_params = Vec4::new(sh, ma, elapsed, quad_span * 0.5);
+            mat.atmo_params = Vec4::new(sh, ma, elapsed, view_half_m);
             mat.sun_and_detail = Vec4::new(
                 sun_dir_body.x as f32,
                 sun_dir_body.y as f32,
@@ -1633,6 +1651,7 @@ fn sync_flight_visuals_and_hud(
             mat.pbr_params.z = snap.eff_area_m2;
             mat.pbr_params.w = f32::from(state.flight.debug_overlay_mode);
             mat.sun_color = Vec4::new(sun_rgb[0], sun_rgb[1], sun_rgb[2], snap.temp_k);
+            mat.orient = Vec4::new(snap.rot.cos(), snap.rot.sin(), 0.0, 0.0);
             if let Some(&(s_dir, sh9)) = vessel_lighting.get(&vis.vessel_id) {
                 mat.sun_dir = s_dir;
                 mat.ambient_sh = sh9;

@@ -25,7 +25,10 @@ use crate::state::{
     CameraFocusState, CameraFocusTarget, FlightClock, FloatingOrigin, GameMode, uniform_border,
     world_to_render_vec2,
 };
-use crate::ui_kit::{BTN_BG, BTN_BORDER, Tooltip, UI_ACCENT, UI_DIM, UI_OK, UI_TEXT};
+use crate::ui_kit::{
+    BORDER_SELECTED, BTN_BG, BTN_BG_HOVER, BTN_BG_PRESSED, BTN_BORDER, CARD_BG, MODAL_BACKDROP,
+    PANEL_BG, PANEL_BG_DEEP, TRACK_BG, Tooltip, UI_ACCENT, UI_DIM, UI_OK, UI_TEXT,
+};
 use bevy::ecs::system::SystemParam;
 use bevy::picking::Pickable;
 use bevy::picking::hover::Hovered;
@@ -595,9 +598,9 @@ pub fn spawn_flight_hud_ui(
     icons: &PartIconRegistry,
     mission_guidance: bool,
 ) {
-    let panel_bg = BackgroundColor(Color::srgba(0.03, 0.06, 0.11, 0.88));
-    let border = uniform_border(Color::srgba(1.0, 0.66, 0.24, 0.62));
-    let text_col = TextColor(Color::srgb(0.88, 0.96, 1.0));
+    let panel_bg = BackgroundColor(PANEL_BG_DEEP);
+    let border = uniform_border(BTN_BORDER);
+    let text_col = TextColor(UI_TEXT);
 
     commands
         .spawn((
@@ -623,15 +626,15 @@ pub fn spawn_flight_hud_ui(
                     border_radius: BorderRadius::all(CornerRadius::circular(px(6.0))),
                     ..default()
                 },
-                BackgroundColor(Color::srgba(0.02, 0.07, 0.12, 0.88)),
-                uniform_border(Color::srgba(1.0, 0.66, 0.24, 0.78)),
+                BackgroundColor(PANEL_BG),
+                uniform_border(BTN_BORDER),
             ))
             .with_children(|pill| {
                 pill.spawn((
                     FlightMissionFeedbackLabel,
                     Text::new(""),
                     TextFont::from_font_size(15.0),
-                    TextColor(Color::srgb(1.0, 0.84, 0.60)),
+                    TextColor(UI_ACCENT),
                 ));
             });
         });
@@ -821,7 +824,7 @@ pub fn spawn_flight_hud_ui(
                     panel.spawn((
                         Text::new("THROTTLE"),
                         TextFont::from_font_size(9.5),
-                        TextColor(Color::srgb(1.0, 0.80, 0.51)),
+                        TextColor(UI_ACCENT),
                     ));
                     spawn_throttle_slider(panel, icons);
                 });
@@ -845,7 +848,7 @@ pub fn spawn_flight_hud_ui(
                     panel.spawn((
                         Text::new("RCS TRANSLATION"),
                         TextFont::from_font_size(9.5),
-                        TextColor(Color::srgb(1.0, 0.80, 0.51)),
+                        TextColor(UI_ACCENT),
                     ));
                     panel
                         .spawn((
@@ -1026,7 +1029,7 @@ pub fn spawn_flight_hud_ui(
              [F3] Debug Thermal/Aero Overlay  [F5] QuickSave  [F6-F8] Save  [F9-F10] Load  [Esc] Menu",
         ),
         TextFont::from_font_size(10.5),
-        TextColor(Color::srgba(0.86, 0.90, 0.93, 0.98)),
+        TextColor(UI_DIM),
     ));
 
     commands
@@ -1116,7 +1119,7 @@ pub fn spawn_flight_hud_ui(
             },
             Text::new(""),
             TextFont::from_font_size(11.0),
-            TextColor(Color::WHITE),
+            TextColor(UI_TEXT),
         ));
     }
 
@@ -1136,7 +1139,7 @@ pub fn spawn_flight_hud_ui(
                 justify_content: JustifyContent::Center,
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.01, 0.02, 0.05, 0.72)),
+            BackgroundColor(MODAL_BACKDROP),
         ))
         .with_children(|backdrop| {
             backdrop
@@ -1150,8 +1153,8 @@ pub fn spawn_flight_hud_ui(
                         border_radius: BorderRadius::all(CornerRadius::circular(px(8.0))),
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(0.04, 0.08, 0.14, 0.97)),
-                    uniform_border(Color::srgba(1.0, 0.66, 0.24, 0.85)),
+                    BackgroundColor(CARD_BG),
+                    uniform_border(BORDER_SELECTED),
                 ))
                 .with_children(|card| {
                     card.spawn((
@@ -1227,8 +1230,8 @@ fn spawn_hud_btn(
             border_radius: BorderRadius::all(CornerRadius::circular(px(3.0))),
             ..default()
         },
-        BackgroundColor(Color::srgba(0.06, 0.09, 0.13, 0.96)),
-        uniform_border(Color::srgba(1.0, 0.66, 0.24, 0.54)),
+        BackgroundColor(BTN_BG),
+        uniform_border(BTN_BORDER),
     ));
     if let Some(m) = sas_toggle {
         cmd.insert(m);
@@ -1263,7 +1266,7 @@ fn spawn_hud_btn(
         b.spawn((
             Text::new(caption),
             TextFont::from_font_size(10.5),
-            TextColor(Color::srgb(0.88, 0.96, 1.0)),
+            TextColor(UI_TEXT),
             Pickable::IGNORE,
         ));
     });
@@ -1332,7 +1335,7 @@ fn spawn_fuel_gauge(parent: &mut ChildSpawnerCommands<'_>) {
                 overflow: Overflow::clip(),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.16, 0.21, 0.26, 0.95)),
+            BackgroundColor(TRACK_BG),
         ))
         .with_children(|track| {
             track.spawn((
@@ -1342,7 +1345,7 @@ fn spawn_fuel_gauge(parent: &mut ChildSpawnerCommands<'_>) {
                     height: percent(100.0),
                     ..default()
                 },
-                BackgroundColor(Color::srgb(1.0, 0.66, 0.24)),
+                BackgroundColor(UI_ACCENT),
             ));
         });
 }
@@ -1388,7 +1391,7 @@ fn spawn_translation_button(
             button.spawn((
                 Text::new(caption),
                 TextFont::from_font_size(9.0),
-                TextColor(Color::srgb(0.88, 0.96, 1.0)),
+                TextColor(UI_TEXT),
                 Pickable::IGNORE,
             ));
         });
@@ -1433,7 +1436,7 @@ fn spawn_steer_button(
             button.spawn((
                 Text::new(caption),
                 TextFont::from_font_size(9.5),
-                TextColor(Color::srgb(0.88, 0.96, 1.0)),
+                TextColor(UI_TEXT),
                 Pickable::IGNORE,
             ));
         });
@@ -1462,7 +1465,7 @@ fn spawn_throttle_slider(parent: &mut ChildSpawnerCommands<'_>, icons: &PartIcon
                     row.spawn((
                         Text::new("100"),
                         TextFont::from_font_size(9.0),
-                        TextColor(Color::srgb(0.88, 0.96, 1.0)),
+                        TextColor(UI_TEXT),
                         Pickable::IGNORE,
                     ));
                     row.spawn((
@@ -1501,7 +1504,7 @@ fn spawn_throttle_slider(parent: &mut ChildSpawnerCommands<'_>, icons: &PartIcon
                         border_radius: BorderRadius::all(CornerRadius::circular(px(7.0))),
                         ..default()
                     },
-                    BackgroundColor(Color::srgb(1.0, 0.66, 0.24)),
+                    BackgroundColor(UI_ACCENT),
                 ));
             })
             .observe(
@@ -1512,7 +1515,7 @@ fn spawn_throttle_slider(parent: &mut ChildSpawnerCommands<'_>, icons: &PartIcon
                     row.spawn((
                         Text::new("0"),
                         TextFont::from_font_size(9.0),
-                        TextColor(Color::srgb(0.88, 0.96, 1.0)),
+                        TextColor(UI_TEXT),
                         Pickable::IGNORE,
                     ));
                 });
@@ -1520,7 +1523,7 @@ fn spawn_throttle_slider(parent: &mut ChildSpawnerCommands<'_>, icons: &PartIcon
                 ThrottlePercentText,
                 Text::new("100%"),
                 TextFont::from_font_size(10.5),
-                TextColor(Color::srgb(0.88, 0.96, 1.0)),
+                TextColor(UI_TEXT),
                 Pickable::IGNORE,
             ));
             spawn_throttle_presets(column, icons);
@@ -1608,8 +1611,8 @@ fn spawn_modal_btn(
             border_radius: BorderRadius::all(CornerRadius::circular(px(5.0))),
             ..default()
         },
-        BackgroundColor(Color::srgba(0.06, 0.09, 0.13, 0.96)),
-        uniform_border(Color::srgba(1.0, 0.66, 0.24, 0.64)),
+        BackgroundColor(BTN_BG),
+        uniform_border(BTN_BORDER),
     ));
     if is_recover {
         cmd.insert(RecoverButtonMarker);
@@ -1638,7 +1641,7 @@ fn spawn_modal_btn(
         b.spawn((
             Text::new(caption),
             TextFont::from_font_size(12.0),
-            TextColor(Color::srgb(0.90, 0.97, 1.0)),
+            TextColor(UI_TEXT),
             Pickable::IGNORE,
         ));
     });
@@ -1823,9 +1826,9 @@ pub fn arm_parachutes_for_descent(flight: &mut FlightSimState) {
 pub fn style_flight_buttons_on_change(mut buttons: FlightButtonStyleQuery<'_, '_>) {
     for (hovered, pressed, mut bg) in &mut buttons {
         *bg = match (pressed, hovered.get()) {
-            (true, _) => BackgroundColor(Color::srgba(0.32, 0.21, 0.09, 0.98)),
-            (false, true) => BackgroundColor(Color::srgba(0.16, 0.12, 0.08, 0.98)),
-            (false, false) => BackgroundColor(Color::srgba(0.06, 0.09, 0.13, 0.96)),
+            (true, _) => BackgroundColor(BTN_BG_PRESSED),
+            (false, true) => BackgroundColor(BTN_BG_HOVER),
+            (false, false) => BackgroundColor(BTN_BG),
         };
     }
 }
@@ -1837,9 +1840,9 @@ pub fn style_flight_buttons_on_release(
     for entity in removed_pressed.read() {
         if let Ok((hovered, mut bg)) = buttons.get_mut(entity) {
             *bg = if hovered.get() {
-                BackgroundColor(Color::srgba(0.16, 0.12, 0.08, 0.98))
+                BackgroundColor(BTN_BG_HOVER)
             } else {
-                BackgroundColor(Color::srgba(0.06, 0.09, 0.13, 0.96))
+                BackgroundColor(BTN_BG)
             };
         }
     }
@@ -2049,21 +2052,21 @@ pub fn update_flight_hud_and_badges(
     for (btn, mut border) in &mut hud.sas_mode_q {
         let active = flight.sas_enabled && flight.sas_mode == btn.0;
         *border = if active {
-            uniform_border(Color::srgba(0.28, 0.96, 0.62, 0.96))
+            uniform_border(BORDER_SELECTED)
         } else {
             uniform_border(BTN_BORDER)
         };
     }
     if let Ok(mut b) = hud.sas_toggle_q.single_mut() {
         *b = if flight.sas_enabled {
-            uniform_border(Color::srgba(0.28, 0.96, 0.62, 0.96))
+            uniform_border(BORDER_SELECTED)
         } else {
-            uniform_border(Color::srgba(0.55, 0.35, 0.35, 0.60))
+            uniform_border(BTN_BORDER)
         };
     }
     if let Ok(mut b) = hud.rcs_toggle_q.single_mut() {
         *b = if flight.rcs_enabled {
-            uniform_border(Color::srgba(0.32, 0.92, 1.0, 0.96))
+            uniform_border(BORDER_SELECTED)
         } else {
             uniform_border(BTN_BORDER)
         };

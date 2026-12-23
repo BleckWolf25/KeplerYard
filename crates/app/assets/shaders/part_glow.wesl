@@ -9,6 +9,7 @@ struct PartMaterialUniforms {
     sun_dir: vec4<f32>,
     sun_color: vec4<f32>,
     ambient_sh: array<vec4<f32>, 9>,
+    orient: vec4<f32>, // xy: cos/sin of the part's world rotation
 };
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> u: PartMaterialUniforms;
@@ -128,10 +129,18 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(col * band, u.base_color.a);
     }
 
-    // 3D cylindrical surface normal & PBR inputs
+    // 3D cylindrical surface normal & PBR inputs, rotated into world space so lighting
+    // follows the rocket when it turns instead of staying fixed to the screen axes.
     let nx = clamp((uv.x - 0.5) * 2.0, -0.99, 0.99);
     let nz = sqrt(max(0.02, 1.0 - nx * nx));
-    let normal = normalize(vec3<f32>(nx, 0.10, nz));
+    let local_normal = normalize(vec3<f32>(nx, 0.10, nz));
+    let oc = u.orient.x;
+    let os = u.orient.y;
+    let normal = normalize(vec3<f32>(
+        local_normal.x * oc - local_normal.y * os,
+        local_normal.x * os + local_normal.y * oc,
+        local_normal.z,
+    ));
     let view_dir = vec3<f32>(0.0, 0.0, 1.0);
     let light_dir = normalize(u.sun_dir.xyz + vec3<f32>(0.0, 0.0, 0.001));
     let nol = max(dot(normal, light_dir), 0.0);
@@ -147,7 +156,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Procedural hull-locked panel lines
     let local_p = vec3<f32>(nx, uv.y * 2.0 - 1.0, nz);
-    let panel_n = triplanar_panel(local_p, normal);
+    let panel_n = triplanar_panel(local_p, local_normal);
     let panel_line = smoothstep(0.025, 0.0, abs(panel_n - 0.5) - 0.45);
     var albedo = (u.base_color.rgb + micro) * (0.82 + 0.18 * edge_ao) * mix(1.0, 0.78, panel_line * 0.6);
     var emissive = vec3<f32>(0.0);

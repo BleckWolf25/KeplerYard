@@ -33,8 +33,10 @@ use crate::state::{
     ActiveBlueprint, ActiveLaunchSystem, GameMode, LivePartCatalog, part_style_id, uniform_border,
 };
 use crate::ui_kit::{
-    BTN_BG, BTN_BORDER, Tooltip, UI_ACCENT, UI_DIM, UI_OK, UI_TEXT, button_bundle, divider_bundle,
-    panel_bundle, text_button,
+    BTN_BG, BTN_BG_HOVER, BTN_BG_PRESSED, BTN_BG_PRIMARY, BTN_BG_PRIMARY_HOVER,
+    BTN_BG_PRIMARY_PRESSED, BTN_BORDER, DANGER_BG, DANGER_BORDER, DANGER_TEXT, LAUNCH_BG,
+    LAUNCH_BORDER, Tooltip, UI_ACCENT, UI_CARD, UI_DIM, UI_OK, UI_SURFACE, UI_TEXT, button_bundle,
+    divider_bundle, panel_bundle, text_button,
 };
 use bevy::ecs::system::SystemParam;
 use bevy::input::ButtonState;
@@ -68,9 +70,9 @@ const TOOLBAR_W: f32 = 352.0;
 const TOOLBAR_H: f32 = 38.0;
 const TOP_BAR_CLEARANCE: f32 = 64.0;
 const SNAP_RADIUS_PX: f64 = 52.0;
-const EDITOR_SURFACE: Color = Color::srgba(0.035, 0.052, 0.078, 0.96);
-const EDITOR_CARD: Color = Color::srgba(0.052, 0.074, 0.105, 0.98);
-const EDITOR_LINE: Color = Color::srgba(1.0, 0.66, 0.24, 0.42);
+const EDITOR_SURFACE: Color = UI_SURFACE;
+const EDITOR_CARD: Color = UI_CARD;
+const EDITOR_LINE: Color = BTN_BORDER;
 
 // ---------- TYPES
 
@@ -904,7 +906,7 @@ fn spawn_editor_ui(commands: &mut Commands<'_, '_>, icons: &PartIconRegistry) {
                     b.insert(CrossfeedToolButton);
                 }
                 if matches!(action, AttachAction::DeleteSelected) {
-                    b.insert(uniform_border(Color::srgba(0.92, 0.34, 0.34, 0.7)));
+                    b.insert(uniform_border(DANGER_BORDER));
                 }
                 if let Some(handle) = icons.ui_icons.get(&icon_kind).cloned() {
                     b.with_children(|button| spawn_ui_icon(button, handle, 14.0));
@@ -1053,8 +1055,8 @@ fn spawn_editor_ui(commands: &mut Commands<'_, '_>, icons: &PartIconRegistry) {
                     border_radius: BorderRadius::all(CornerRadius::circular(px(5.0))),
                     ..default()
                 },
-                BackgroundColor(Color::srgba(0.10, 0.45, 0.30, 0.96)),
-                uniform_border(Color::srgba(0.28, 0.96, 0.62, 0.9)),
+                BackgroundColor(LAUNCH_BG),
+                uniform_border(LAUNCH_BORDER),
             ));
             bind_action(&mut launch, AttachAction::Launch);
             launch.with_children(|btn| {
@@ -1481,8 +1483,8 @@ fn rebuild_stage_and_craft_lists_if_dirty(
                             border_radius: BorderRadius::all(CornerRadius::circular(px(3.0))),
                             ..default()
                         },
-                        BackgroundColor(Color::srgba(0.32, 0.10, 0.12, 0.92)),
-                        uniform_border(Color::srgba(0.92, 0.34, 0.34, 0.6)),
+                        BackgroundColor(DANGER_BG),
+                        uniform_border(DANGER_BORDER),
                     ))
                     .observe(
                         move |_act: On<'_, '_, Activate>, mut ed_state: ResMut<'_, EditorState>| {
@@ -1498,7 +1500,7 @@ fn rebuild_stage_and_craft_lists_if_dirty(
                         b.spawn((
                             Text::new("X"),
                             TextFont::from_font_size(10.0),
-                            TextColor(Color::srgb(1.0, 0.78, 0.78)),
+                            TextColor(DANGER_TEXT),
                             Pickable::IGNORE,
                         ));
                     });
@@ -1511,14 +1513,14 @@ fn rebuild_stage_and_craft_lists_if_dirty(
 const fn button_bg_for_state(pressed: bool, hovered: bool, is_launch: bool) -> BackgroundColor {
     if is_launch {
         match (pressed, hovered) {
-            (true, _) => BackgroundColor(Color::srgba(0.38, 0.22, 0.08, 0.99)),
-            (false, true) => BackgroundColor(Color::srgba(0.20, 0.14, 0.075, 0.98)),
-            (false, false) => BackgroundColor(Color::srgba(0.26, 0.15, 0.055, 0.98)),
+            (true, _) => BackgroundColor(BTN_BG_PRIMARY_PRESSED),
+            (false, true) => BackgroundColor(BTN_BG_PRIMARY_HOVER),
+            (false, false) => BackgroundColor(BTN_BG_PRIMARY),
         }
     } else {
         match (pressed, hovered) {
-            (true, _) => BackgroundColor(Color::srgba(0.28, 0.18, 0.08, 0.98)),
-            (false, true) => BackgroundColor(Color::srgba(0.10, 0.13, 0.17, 0.98)),
+            (true, _) => BackgroundColor(BTN_BG_PRESSED),
+            (false, true) => BackgroundColor(BTN_BG_HOVER),
             (false, false) => BackgroundColor(BTN_BG),
         }
     }

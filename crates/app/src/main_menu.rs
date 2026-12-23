@@ -1,4 +1,20 @@
-//! Main menu, mission setup, save selection, and persistent settings.
+//! @file main_menu.rs
+//!
+//! @version 1.0.1
+//! @author BleckWolf25
+//! @license MIT
+//!
+//! @summary Creates and manages the main menu UI
+//!
+//! @description
+//! This module implements the main menu UI for Kepler Yard, including the sidebar navigation, overview page,
+//! missions page, saved flights page, and settings page. 
+//! It handles user interactions such as navigating between pages, launching presets, 
+//! loading saved flights, and toggling settings.
+//!
+//! @since 09/12/2026
+//! @updated 23/12/2026
+// ---------- IMPORTS
 
 use crate::part_icons::{PartIconRegistry, UiIconKind, menu_banner_cover_rect};
 use crate::save_io::{
@@ -9,7 +25,10 @@ use crate::state::{
     ActiveBlueprint, ActiveLaunchSystem, AppSettings, GameMode, LivePartCatalog, PendingFlightLoad,
     uniform_border,
 };
-use crate::ui_kit::{BTN_BG, BTN_BORDER, Tooltip, UI_ACCENT, UI_OK, UI_TEXT};
+use crate::ui_kit::{
+    BORDER_SELECTED, BTN_BG, BTN_BG_ACTIVE, BTN_BG_HOVER, BTN_BG_PRIMARY, BTN_BG_PRIMARY_HOVER,
+    BTN_BG_PRIMARY_PRESSED, BTN_BORDER, Tooltip, UI_ACCENT, UI_OK, UI_TEXT,
+};
 use bevy::ecs::system::SystemParam;
 use bevy::picking::Pickable;
 use bevy::picking::hover::Hovered;
@@ -264,7 +283,7 @@ fn spawn_main_menu(
                     MenuStatusText,
                     Text::new(initial_status),
                     TextFont::from_font_size(11.0),
-                    TextColor(Color::srgb(1.0, 0.72, 0.40)),
+                    TextColor(UI_ACCENT),
                     Node {
                         min_height: px(18.0),
                         ..default()
@@ -1311,22 +1330,26 @@ fn style_menu_buttons(
         };
         let primary = matches!(role.0, MenuButtonKind::Primary);
         let base = if primary {
-            Color::srgba(0.26, 0.15, 0.055, 0.98)
+            BTN_BG_PRIMARY
         } else if active {
-            Color::srgba(0.18, 0.12, 0.055, 0.98)
+            BTN_BG_ACTIVE
         } else {
             BTN_BG
         };
         background.0 = if pressed {
-            Color::srgba(0.38, 0.22, 0.08, 0.99)
+            BTN_BG_PRIMARY_PRESSED
         } else if hovered.get() {
-            Color::srgba(0.20, 0.14, 0.075, 0.98)
+            if primary || active {
+                BTN_BG_PRIMARY_HOVER
+            } else {
+                BTN_BG_HOVER
+            }
         } else {
             base
         };
 
         let edge = if primary || active {
-            UI_ACCENT
+            BORDER_SELECTED
         } else {
             BTN_BORDER
         };

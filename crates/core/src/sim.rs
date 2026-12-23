@@ -78,7 +78,8 @@ pub struct Sun {
 impl Default for Sun {
     fn default() -> Self {
         Self {
-            pos_world: DVec2::new(-3.0e9, 0.0),
+            // Upper-left of the launch pole so the pad sits in daylight instead of terminator twilight.
+            pos_world: DVec2::new(-2.2e9, 2.2e9),
             radius_m: 6.96e8,
             color_rgb: [1.0, 0.96, 0.90],
             luminance: 20.0,
@@ -315,7 +316,7 @@ impl SimWorld {
                             _ => false,
                         }
                 });
-            let in_atmo_or_contact = !v.crashed
+            let in_atmo_or_contact = (!v.crashed || !v.landed)
                 && self.bodies.iter().any(|b| {
                     let alt = v.pos.distance(b.pos) - b.radius_m;
                     let atmo_top = b.atmosphere.map_or(200.0, |a| a.max_altitude_m + 500.0);
@@ -323,7 +324,16 @@ impl SimWorld {
                 });
             let steering =
                 !v.is_debris && (v.control.steer.abs() > 1.0e-4 || v.angular_vel.abs() > 0.05);
-            thrusting || in_atmo_or_contact || steering || v.landed
+            let close_pair = self.vessels.iter().enumerate().any(|(i, a)| {
+                self.vessels.iter().skip(i + 1).any(|b| {
+                    if a.landed && b.landed {
+                        return false;
+                    }
+                    let reach = vessel_reach(a) + vessel_reach(b) + 500.0;
+                    a.pos.distance(b.pos) < reach
+                })
+            });
+            thrusting || in_atmo_or_contact || steering || v.landed || close_pair
         })
     }
 
@@ -453,11 +463,6 @@ impl SimWorld {
         let mut vessel_velocity_halfstep = Vec::with_capacity(self.vessels.len());
         let mut vessel_angular_velocity_halfstep = Vec::with_capacity(self.vessels.len());
         for (i, vessel) in self.vessels.iter_mut().enumerate() {
-            if vessel.crashed {
-                vessel_velocity_halfstep.push(DVec2::ZERO);
-                vessel_angular_velocity_halfstep.push(0.0);
-                continue;
-            }
             let a0 = vessel_acc_0.get(i).copied().unwrap_or(DVec2::ZERO);
             let alpha0 = vessel_alpha_0.get(i).copied().unwrap_or(0.0);
             let vh = vessel.vel + a0 * (0.5 * dt);
@@ -482,9 +487,6 @@ impl SimWorld {
         }
 
         for (i, vessel) in self.vessels.iter_mut().enumerate() {
-            if vessel.crashed {
-                continue;
-            }
             let vh = vessel_velocity_halfstep
                 .get(i)
                 .copied()
@@ -501,6 +503,7 @@ impl SimWorld {
 
         self.update_parachutes_and_heating(dt, events);
         self.resolve_surface_contacts(events);
+        self.resolve_vessel_collisions(events);
         self.time_s += dt;
     }
 
@@ -1085,11 +1088,9 @@ impl SimWorld {
     #[allow(clippy::too_many_lines)]
     fn resolve_surface_contacts(&mut self, events: &mut Vec<SimStepEvent>) {
         for vessel in &mut self.vessels {
-            if vessel.crashed {
-                continue;
-            }
             let was_landed = vessel.landed;
-            vessel.landed = false;
+            let can_break = !vessel.crashed;
+            let mut touching = false;
 
             for body in &self.bodies {
                 let mut broken_part: Option<(u64, DVec2)> = None;
@@ -1107,7 +1108,7 @@ impl SimWorld {
                         let world_pt = vessel.pos + r_world;
                         let rel = world_pt - body.pos;
                         let dist = rel.length();
-                        if dist < body.radius_m {
+                        if dist < body.radius_m && can_break {
                             let normal = rel.normalize_or_zero();
                             let v_pt =
                                 (vessel.vel - body.vel) + r_world.perp() * vessel.angular_vel;
@@ -1126,8 +1127,8 @@ impl SimWorld {
                 if let Some((part_id, impact_pos)) = broken_part {
                     vessel.destroy_part_subtree(part_id);
                     if vessel.crashed {
-                        vessel.vel = body.vel;
-                        vessel.angular_vel = 0.0;
+                        // Keep the wreck's impact momentum: it stays a passive rigid body and
+                        // tumbles/bounces through the contact solver until friction settles it.
                         events.push(SimStepEvent::VesselCrashed {
                             world_pos: impact_pos,
                         });
@@ -1170,6 +1171,7 @@ impl SimWorld {
                 }
 
                 if max_pen > 0.0 {
+                    touching = true;
                     let approach_speed = (vessel.vel - body.vel).length();
                     vessel.pos += main_normal * max_pen;
 
@@ -1180,9 +1182,9 @@ impl SimWorld {
                             let v_n = v_pt.dot(normal);
                             if v_n < 0.0 {
                                 let r_cn = r_world.cross(normal);
-                                let inv_mass_n =
+                                let inv_mass_ass_n =
                                     1.0 / vessel.total_mass_kg + (r_cn * r_cn) / vessel.moi_kg_m2;
-                                let j_n = -v_n / inv_mass_n.max(1.0e-9);
+                                let j_n = -v_n / inv_mass_ass_n.max(1.0e-9);
                                 vessel.vel += normal * (j_n / vessel.total_mass_kg);
                                 vessel.angular_vel += (r_cn * j_n) / vessel.moi_kg_m2;
 
@@ -1191,11 +1193,11 @@ impl SimWorld {
                                     (vessel.vel - body.vel) + r_world.perp() * vessel.angular_vel;
                                 let tangential_speed = v_pt_after.dot(tangent);
                                 let contact_radius_tangent_cross = r_world.cross(tangent);
-                                let inv_mass_t = 1.0 / vessel.total_mass_kg
+                                let inv_mass_ass_t = 1.0 / vessel.total_mass_kg
                                     + (contact_radius_tangent_cross * contact_radius_tangent_cross)
                                         / vessel.moi_kg_m2;
                                 let max_fric = 0.65 * j_n;
-                                let j_t = (-tangential_speed / inv_mass_t.max(1.0e-9))
+                                let j_t = (-tangential_speed / inv_mass_ass_t.max(1.0e-9))
                                     .clamp(-max_fric, max_fric);
                                 vessel.vel += tangent * (j_t / vessel.total_mass_kg);
                                 vessel.angular_vel +=
@@ -1205,7 +1207,20 @@ impl SimWorld {
                     }
 
                     vessel.angular_vel *= 0.96;
-                    if !was_landed && approach_speed > 1.8 {
+                    let engine_thrusting = vessel
+                        .parts
+                        .iter()
+                        .any(|p| p.engine_active && p.active_throttle > 0.01);
+                    if !engine_thrusting && approach_speed < 2.0 {
+                        // Damp micro-bounce from corner contact impulses so a resting rocket
+                        // does not hop off the pad and flip its landed state every few frames.
+                        let rel_n = (vessel.vel - body.vel).dot(main_normal);
+                        if rel_n > 0.0 {
+                            vessel.vel -= main_normal * rel_n;
+                        }
+                        vessel.angular_vel *= 0.85;
+                    }
+                    if can_break && !was_landed && approach_speed > 1.8 {
                         events.push(SimStepEvent::Touchdown {
                             world_pos: vessel.pos,
                             speed_m_s: approach_speed,
@@ -1214,8 +1229,294 @@ impl SimWorld {
                     vessel.landed = true;
                 }
             }
+
+            if !touching && was_landed {
+                // Hysteresis: stay latched as landed through sub-centimetre float noise or
+                // tiny bounces; clear the flag only when the vessel is clearly airborne.
+                let clearance = vessel_surface_clearance(vessel, &self.bodies);
+                let outward_speed = vessel_outward_speed(vessel, &self.bodies);
+                if clearance > 0.25 || (clearance > 0.03 && outward_speed > 0.75) {
+                    vessel.landed = false;
+                }
+            } else if !touching {
+                vessel.landed = false;
+            }
         }
     }
+
+    /// Resolves rigid part-vs-part contacts between different vessels (active craft, staged
+    /// boosters, and wreckage), emitting destruction events for impacts above a part's tolerance.
+    #[allow(clippy::too_many_lines)]
+    fn resolve_vessel_collisions(&mut self, events: &mut Vec<SimStepEvent>) {
+        let count = self.vessels.len();
+        if count < 2 {
+            return;
+        }
+
+        let mut contacts: Vec<VesselContact> = Vec::new();
+        for i in 0..count {
+            for j in (i + 1)..count {
+                let (Some(a), Some(b)) = (self.vessels.get(i), self.vessels.get(j)) else {
+                    continue;
+                };
+                if a.landed && b.landed {
+                    continue;
+                }
+                let reach = vessel_reach(a) + vessel_reach(b);
+                if a.pos.distance(b.pos) > reach {
+                    continue;
+                }
+                for (pa_idx, pa) in a.parts.iter().enumerate() {
+                    let (ca, axa, aya, ha) = part_obb(a, pa);
+                    for (pb_idx, pb) in b.parts.iter().enumerate() {
+                        let (cb, axb, ayb, hb) = part_obb(b, pb);
+                        if let Some((normal, penetration, point)) =
+                            obb_contact(ca, axa, aya, ha, cb, axb, ayb, hb)
+                        {
+                            contacts.push(VesselContact {
+                                a_vessel: i,
+                                b_vessel: j,
+                                a_part: pa_idx,
+                                b_part: pb_idx,
+                                normal,
+                                penetration,
+                                point,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        if contacts.is_empty() {
+            return;
+        }
+
+        contacts.sort_by(|a, b| b.penetration.total_cmp(&a.penetration));
+        contacts.truncate(12);
+
+        let mut damage: Vec<(usize, usize, DVec2, f64)> = Vec::new();
+        for contact in &contacts {
+            let Ok([va, vb]) = self
+                .vessels
+                .get_disjoint_mut([contact.a_vessel, contact.b_vessel])
+            else {
+                continue;
+            };
+            let fixed_a = va.landed;
+            let fixed_b = vb.landed;
+            let inv_mass_a = if fixed_a {
+                0.0
+            } else {
+                1.0 / va.total_mass_kg.max(1.0e-6)
+            };
+            let inv_mass_b = if fixed_b {
+                0.0
+            } else {
+                1.0 / vb.total_mass_kg.max(1.0e-6)
+            };
+            let inv_inertia_a = if fixed_a {
+                0.0
+            } else {
+                1.0 / va.moi_kg_m2.max(1.0e-3)
+            };
+            let inv_inertia_b = if fixed_b {
+                0.0
+            } else {
+                1.0 / vb.moi_kg_m2.max(1.0e-3)
+            };
+
+            let ra = contact.point - va.pos;
+            let rb = contact.point - vb.pos;
+            let vel_a = va.vel + ra.perp() * va.angular_vel;
+            let vel_b = vb.vel + rb.perp() * vb.angular_vel;
+            let rel_v = (vel_b - vel_a).dot(contact.normal);
+
+            if rel_v < 0.0 {
+                let torque_arm_a = ra.cross(contact.normal);
+                let torque_arm_b = rb.cross(contact.normal);
+                let denom = inv_mass_a
+                    + inv_mass_b
+                    + torque_arm_a * torque_arm_a * inv_inertia_a
+                    + torque_arm_b * torque_arm_b * inv_inertia_b;
+                if denom > 1.0e-12 {
+                    let restitution = 0.15;
+                    let impulse = -(1.0 + restitution) * rel_v / denom;
+                    va.vel -= contact.normal * (impulse * inv_mass_a);
+                    va.angular_vel -= torque_arm_a * impulse * inv_inertia_a;
+                    vb.vel += contact.normal * (impulse * inv_mass_b);
+                    vb.angular_vel += torque_arm_b * impulse * inv_inertia_b;
+                }
+
+                let impact_speed = -rel_v;
+                if !fixed_a
+                    && let Some(part) = va.parts.get(contact.a_part)
+                    && impact_speed > part.spec.max_impact_m_s
+                {
+                    damage.push((
+                        contact.a_vessel,
+                        contact.a_part,
+                        contact.point,
+                        impact_speed,
+                    ));
+                }
+                if !fixed_b
+                    && let Some(part) = vb.parts.get(contact.b_part)
+                    && impact_speed > part.spec.max_impact_m_s
+                {
+                    damage.push((
+                        contact.b_vessel,
+                        contact.b_part,
+                        contact.point,
+                        impact_speed,
+                    ));
+                }
+            }
+
+            let inv_sum = inv_mass_a + inv_mass_b;
+            if inv_sum > 1.0e-9 {
+                let correction = contact.penetration * 0.8;
+                va.pos -= contact.normal * (correction * inv_mass_a / inv_sum);
+                vb.pos += contact.normal * (correction * inv_mass_b / inv_sum);
+            }
+        }
+
+        // One destructive hit per vessel per substep, strongest first.
+        damage.sort_by(|a, b| b.3.total_cmp(&a.3));
+        let mut hit_vessels: Vec<usize> = Vec::new();
+        for (vessel_idx, part_idx, point, _speed) in damage {
+            if hit_vessels.contains(&vessel_idx) {
+                continue;
+            }
+            hit_vessels.push(vessel_idx);
+            let Some(vessel) = self.vessels.get_mut(vessel_idx) else {
+                continue;
+            };
+            if vessel.crashed {
+                continue;
+            }
+            let Some(part_id) = vessel.parts.get(part_idx).map(|p| p.instance_id) else {
+                continue;
+            };
+            vessel.destroy_part_subtree(part_id);
+            if vessel.crashed {
+                events.push(SimStepEvent::VesselCrashed { world_pos: point });
+            } else {
+                events.push(SimStepEvent::PartDestroyed {
+                    world_pos: point,
+                    thermal: false,
+                });
+            }
+        }
+    }
+}
+
+/// Bounding radius of a vessel around its centre of mass, used for broad-phase collision tests.
+fn vessel_reach(vessel: &Vessel) -> f64 {
+    vessel
+        .parts
+        .iter()
+        .map(|part| {
+            let half = part.spec.shape.contact_half_extent();
+            (part.local_pos - vessel.com_local).length() + half.length()
+        })
+        .fold(0.0_f64, f64::max)
+}
+
+/// Minimum clearance between any part corner and the nearest body surface (negative when touching).
+fn vessel_surface_clearance(vessel: &Vessel, bodies: &[CelestialBody]) -> f64 {
+    let mut min_clearance = f64::INFINITY;
+    for body in bodies {
+        for part in &vessel.parts {
+            let half = part.spec.shape.contact_half_extent();
+            for off in [
+                DVec2::new(-half.x, -half.y),
+                DVec2::new(half.x, -half.y),
+                DVec2::new(-half.x, half.y),
+                DVec2::new(half.x, half.y),
+            ] {
+                let local_pt = part.local_pos + off.rotate(part.local_rot);
+                let world_pt = vessel.pos + (local_pt - vessel.com_local).rotate(vessel.angle);
+                let clearance = world_pt.distance(body.pos) - body.radius_m;
+                min_clearance = min_clearance.min(clearance);
+            }
+        }
+    }
+    min_clearance
+}
+
+/// Maximum outward radial speed of a vessel relative to its nearest body surface.
+fn vessel_outward_speed(vessel: &Vessel, bodies: &[CelestialBody]) -> f64 {
+    let Some(body) = bodies.iter().min_by(|a, b| {
+        vessel
+            .pos
+            .distance(a.pos)
+            .total_cmp(&vessel.pos.distance(b.pos))
+    }) else {
+        return 0.0;
+    };
+    let normal = (vessel.pos - body.pos).normalize_or_zero();
+    (vessel.vel - body.vel).dot(normal)
+}
+
+/// Builds an oriented bounding box for one part: `(center, axis_x, axis_y, half_extents)`.
+fn part_obb(vessel: &Vessel, part: &PartState) -> (DVec2, DVec2, DVec2, DVec2) {
+    let center = vessel.part_world_pos(part);
+    let angle = vessel.angle + part.local_rot;
+    let axis_x = DVec2::new(angle.cos(), angle.sin());
+    let axis_y = axis_x.perp();
+    let half = part.spec.shape.contact_half_extent();
+    (center, axis_x, axis_y, half)
+}
+
+/// Separating Axis Theorem overlap test for two 2D oriented boxes. Returns the contact normal
+/// (from `a` toward `b`), penetration depth, and an approximate contact point on `a`'s boundary.
+fn obb_contact(
+    ca: DVec2,
+    axa: DVec2,
+    aya: DVec2,
+    ha: DVec2,
+    cb: DVec2,
+    axb: DVec2,
+    ayb: DVec2,
+    hb: DVec2,
+) -> Option<(DVec2, f64, DVec2)> {
+    let mut min_overlap = f64::INFINITY;
+    let mut best_axis = DVec2::X;
+    for axis in [axa, aya, axb, ayb] {
+        let center_sep = (cb - ca).dot(axis).abs();
+        let extent_a = ha.x * axa.dot(axis).abs() + ha.y * aya.dot(axis).abs();
+        let extent_b = hb.x * axb.dot(axis).abs() + hb.y * ayb.dot(axis).abs();
+        let overlap = extent_a + extent_b - center_sep;
+        if overlap <= 0.0 {
+            return None;
+        }
+        if overlap < min_overlap {
+            min_overlap = overlap;
+            best_axis = axis;
+        }
+    }
+    let mut normal = best_axis;
+    if (cb - ca).dot(normal) < 0.0 {
+        normal = -normal;
+    }
+    if normal.length_squared() < 0.5 {
+        normal = DVec2::X;
+    }
+    let extent_a = ha.x * axa.dot(normal).abs() + ha.y * aya.dot(normal).abs();
+    let point = ca + normal * extent_a;
+    Some((normal, min_overlap, point))
+}
+
+/// Part-pair contact gathered during the vessel collision broad/narrow phase.
+#[derive(Clone, Copy)]
+struct VesselContact {
+    a_vessel: usize,
+    b_vessel: usize,
+    a_part: usize,
+    b_part: usize,
+    normal: DVec2,
+    penetration: f64,
+    point: DVec2,
 }
 
 fn segment_circle_entry(start: DVec2, end: DVec2, radius_m: f64) -> Option<f64> {
@@ -2240,5 +2541,111 @@ mod tests {
             0.0,
         );
         assert!(sh_lit[0][2] > sh_night[0][2]);
+    }
+
+    #[test]
+    fn vessel_stays_landed_on_pad_then_lifts_off_with_thrust() {
+        let cat = default_part_catalog();
+        let bp = crate::lunar_capable_blueprint(&cat);
+        let mut world = SimWorld::with_earth_moon_vessel(&bp, &cat).expect("world");
+        for _ in 0..3600 {
+            world.step(1.0 / 60.0);
+            assert!(
+                world.active_vessel().is_some_and(|v| v.landed),
+                "vessel must stay landed while resting on the pad"
+            );
+        }
+
+        world.trigger_active_stage();
+        if let Some(v) = world.active_vessel_mut() {
+            v.control.throttle = 1.0;
+        }
+        let mut lifted = false;
+        for _ in 0..600 {
+            world.step(1.0 / 60.0);
+            if world
+                .active_vessel()
+                .is_some_and(|v| !v.landed && !v.crashed)
+            {
+                lifted = true;
+                break;
+            }
+        }
+        assert!(lifted, "thrust must clear the landed flag");
+    }
+
+    #[test]
+    fn crash_keeps_wreck_momentum_then_settles_on_surface() {
+        let cat = default_part_catalog();
+        let bp = crate::lunar_capable_blueprint(&cat);
+        let planet = CelestialBody::kepler_prime();
+        let mut world = SimWorld::new();
+        let mut vessel = Vessel::from_blueprint(1, &bp, &cat).expect("vessel");
+        vessel.pos = DVec2::new(0.0, planet.radius_m + 120.0);
+        vessel.vel = DVec2::new(0.0, -80.0);
+        let parts_before = vessel.parts.len();
+        world.bodies.push(planet);
+        world.vessels.push(vessel);
+        world.active_vessel_id = Some(1);
+
+        let mut crashed = false;
+        for _ in 0..600 {
+            let events = world.step_with_events(1.0 / 60.0, None);
+            if events
+                .iter()
+                .any(|e| matches!(e, SimStepEvent::VesselCrashed { .. }))
+            {
+                crashed = true;
+                let v = world.active_vessel().expect("vessel");
+                let rel_speed = (v.vel - world.bodies[0].vel).length();
+                assert!(
+                    rel_speed > 30.0,
+                    "wreck must keep impact momentum: {rel_speed}"
+                );
+                assert!(v.parts.len() < parts_before, "impact must break parts off");
+                break;
+            }
+        }
+        assert!(crashed, "80 m/s impact must crash the vessel");
+
+        for _ in 0..1200 {
+            world.step(1.0 / 60.0);
+        }
+        let wreck = world.active_vessel().expect("wreck");
+        let rel_speed = (wreck.vel - world.bodies[0].vel).length();
+        assert!(wreck.landed, "wreck must settle on the surface");
+        assert!(rel_speed < 1.0, "wreck must come to rest: {rel_speed}");
+    }
+
+    #[test]
+    fn vessel_vessel_collision_exchanges_momentum() {
+        let cat = default_part_catalog();
+        let mut bp = VesselBlueprint::new("Probe");
+        bp.add_root("command_pod", 0);
+        let planet = CelestialBody::kepler_prime();
+        let r = planet.radius_m;
+        let mut a = Vessel::from_blueprint(1, &bp, &cat).expect("a");
+        let mut b = Vessel::from_blueprint(2, &bp, &cat).expect("b");
+        a.pos = DVec2::new(-12.0, r + 400.0);
+        a.vel = DVec2::new(5.0, 0.0);
+        a.landed = false;
+        b.pos = DVec2::new(12.0, r + 400.0);
+        b.vel = DVec2::new(-5.0, 0.0);
+        b.landed = false;
+        let mut world = SimWorld::new();
+        world.bodies.push(planet);
+        world.vessels.push(a);
+        world.vessels.push(b);
+        world.active_vessel_id = Some(1);
+
+        for _ in 0..200 {
+            world.step(1.0 / 60.0);
+        }
+        let body_vel = world.bodies[0].vel;
+        let va = (world.vessels[0].vel - body_vel).x;
+        let vb = (world.vessels[1].vel - body_vel).x;
+        assert!(va < -0.5, "left vessel must bounce back: {va}");
+        assert!(vb > 0.5, "right vessel must bounce back: {vb}");
+        assert!(world.vessels[0].pos.distance(world.vessels[1].pos) > 2.0);
     }
 }
