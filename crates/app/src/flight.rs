@@ -1730,7 +1730,9 @@ fn sync_flight_visuals_and_hud(
 
     // Update shader-driven trajectory ribbons (comet highlight + dashed coast)
     let pred = &state.flight.last_prediction;
-    let ribbon_hw = (1.6 * ortho_scale).max(0.15);
+    // Keep the ribbon ~3 px wide on screen at every zoom level so close-up views do not
+    // turn the orbit line into a thick beam behind the vessel.
+    let ribbon_hw = (1.6 * ortho_scale).max(0.005);
     for (entity, traj_vis, mesh_h, mut visibility, mat_h) in &mut queries.traj_q {
         let pts = if traj_vis.planned {
             &pred.planned_points_world
@@ -1764,7 +1766,7 @@ fn sync_flight_visuals_and_hud(
         if let (Some(ghost_m), Some(moon)) = (
             pred.planned_moon_ghost_pos.or(pred.moon_ghost_pos),
             state.flight.world.bodies.get(1),
-        ) {
+        ) && ghost_clear_of_moon(ghost_m, moon) {
             let gp = world_to_render_vec2(ghost_m, *origin);
             *visibility = Visibility::Visible;
             tf.translation.x = gp.x;
@@ -1890,7 +1892,7 @@ fn draw_orbital_and_transfer_gizmos(
         pred.planned_moon_ghost_pos.or(pred.moon_ghost_pos),
         flight.world.bodies.first(),
         flight.world.bodies.get(1),
-    ) {
+    ) && ghost_clear_of_moon(ghost_m, moon) {
         let gp = world_to_render_vec2(ghost_m, origin);
         gizmos.circle_2d(
             gp,
@@ -1908,6 +1910,12 @@ fn draw_orbital_and_transfer_gizmos(
         let mr = 7.0 * ortho_scale;
         gizmos.circle_2d(vp, mr, Color::srgb(0.38, 0.96, 1.0));
     }
+}
+
+/// The encounter ghost marks where the Moon will be at closest approach. When that point
+/// overlaps the Moon's current disc, the orange ghost only tints the real Moon, so skip it.
+fn ghost_clear_of_moon(ghost_pos: DVec2, moon: &kepler_core::CelestialBody) -> bool {
+    (ghost_pos - moon.pos).length() > moon.radius_m
 }
 
 fn draw_markers(

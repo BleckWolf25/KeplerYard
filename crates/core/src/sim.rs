@@ -10,7 +10,8 @@
 //! Implements `SimWorld` with fixed 1/120 s symplectic Velocity Verlet substeps under thrust,
 //! atmospheric flight, or contact, adaptive coast steps during time warp, barycentric Kepler Prime
 //! and Moon gravitation, aerodynamic fin lift and nosecone drag reduction, convective reentry
-//! heating with ablator burnoff and lateral wake occlusion, rotational rigid-body surface contacts
+//! heating with ablator burnoff and lateral wake occlusion, engine exhaust plume heating with
+//! part shadowing and nozzle self-heating, rotational rigid-body surface contacts
 //! with part-level impact breakup, and trajectory + maneuver transfer prediction.
 //!
 //! @since 21/11/2026
@@ -44,6 +45,12 @@ const RADIATIVE_COOL_COEFF: f64 = 5.5e-8;
 
 /// Effective latent heat of ablation for heat shield material (J / kg).
 const ABLATION_HEAT_J_PER_KG: f64 = 450_000.0;
+
+/// Nominal exhaust-plume heat load on a surface directly at a full-throttle nozzle exit (W).
+const ENGINE_PLUME_HEAT_W: f64 = 9.0e5;
+
+/// Nozzle self-heating at full throttle (W); equilibrium stays below every engine limit.
+const ENGINE_NOZZLE_HEAT_W: f64 = 2.5e5;
 
 // ---------- TYPES
 
@@ -935,6 +942,130 @@ impl SimWorld {
         (body_acc, vessel_acc, vessel_alpha)
     }
 
+    /// Per-part heat load (W) from active engine and SRB exhaust plumes on the same vessel.
+    ///
+    /// The plume starts at each nozzle exit, flows along the engine's -Y axis, widens with
+    /// distance, and decays away from the exit. Closer parts shadow parts behind them, so a
+    /// part directly in the plume absorbs most of the heat.
+    #[allow(clippy::too_many_lines)]
+    fn exhaust_heating_per_part(vessel: &Vessel) -> Vec<f64> {
+        struct Footprint {
+            center: DVec2,
+            half_w: f64,
+            half_h: f64,
+            rot: f64,
+        }
+        struct Framed {
+            axial: f64,
+            lat: f64,
+            half_axial: f64,
+            half_lat: f64,
+        }
+
+        let mut heat = vec![0.0_f64; vessel.parts.len()];
+
+        let footprints: Vec<Footprint> = vessel
+            .parts
+            .iter()
+            .map(|p| {
+                let size = p.spec.shape.bounding_size();
+                Footprint {
+                    center: p.local_pos,
+                    half_w: 0.5 * size.x,
+                    half_h: 0.5 * size.y,
+                    rot: p.local_rot,
+                }
+            })
+            .collect();
+
+        for (eng_idx, eng) in vessel.parts.iter().enumerate() {
+            if !eng.engine_active || eng.active_throttle <= 1.0e-3 {
+                continue;
+            }
+            if !matches!(
+                eng.spec.kind,
+                PartKind::Engine(_) | PartKind::SolidBooster(_)
+            ) {
+                continue;
+            }
+            let throttle = eng.active_throttle.clamp(0.0, 1.0);
+            heat[eng_idx] += ENGINE_NOZZLE_HEAT_W * throttle;
+
+            let axis = DVec2::new(0.0, -1.0).rotate(eng.local_rot);
+            let lateral_axis = axis.perp();
+            let eng_size = eng.spec.shape.bounding_size();
+            let exit =
+                eng.local_pos + DVec2::new(0.0, -0.5 * eng_size.y).rotate(eng.local_rot);
+            let exit_radius = (0.45 * eng_size.x).max(0.12);
+            let plume_len = (eng_size.x * 4.4).max(1.0);
+            let decay_len = (2.4 * exit_radius).max(0.35);
+            let spread = 0.12;
+
+            let framed: Vec<Framed> = footprints
+                .iter()
+                .map(|f| {
+                    let delta = f.rot - eng.local_rot;
+                    let (sin_d, cos_d) = delta.sin_cos();
+                    let (sin_abs, cos_abs) = (sin_d.abs(), cos_d.abs());
+                    let offset = f.center - exit;
+                    Framed {
+                        axial: offset.dot(axis),
+                        lat: offset.dot(lateral_axis),
+                        half_axial: f.half_w * sin_abs + f.half_h * cos_abs,
+                        half_lat: f.half_w * cos_abs + f.half_h * sin_abs,
+                    }
+                })
+                .collect();
+
+            for (part_idx, fr) in framed.iter().enumerate() {
+                if part_idx == eng_idx {
+                    continue;
+                }
+                if fr.axial + fr.half_axial <= 0.0 {
+                    continue;
+                }
+                let near_axial = fr.axial - fr.half_axial;
+                if near_axial >= plume_len {
+                    continue;
+                }
+                let d = near_axial.max(0.0);
+                let plume_radius = exit_radius + spread * d;
+                let lateral = (fr.lat.abs() - fr.half_lat).max(0.0);
+                if lateral >= plume_radius {
+                    continue;
+                }
+
+                let (p_lo, p_hi) = (fr.lat - fr.half_lat, fr.lat + fr.half_lat);
+                let mut shadow = 0.0_f64;
+                for (other_idx, other) in framed.iter().enumerate() {
+                    if other_idx == eng_idx || other_idx == part_idx {
+                        continue;
+                    }
+                    let other_near = other.axial - other.half_axial;
+                    if other_near < 0.0 || other_near >= near_axial - 0.01 {
+                        continue;
+                    }
+                    let (o_lo, o_hi) = (other.lat - other.half_lat, other.lat + other.half_lat);
+                    let overlap = (p_hi.min(o_hi) - p_lo.max(o_lo)).max(0.0);
+                    let fraction = overlap / (2.0 * fr.half_lat).max(1.0e-3);
+                    shadow = shadow.max(fraction);
+                }
+
+                let axial_falloff = (-d / decay_len).exp();
+                let radial = lateral / plume_radius;
+                let lateral_falloff = (1.0 - radial * radial).clamp(0.0, 1.0);
+                let shadow_factor = 1.0 - shadow.clamp(0.0, 0.95);
+                heat[part_idx] += ENGINE_PLUME_HEAT_W
+                    * throttle
+                    * axial_falloff
+                    * lateral_falloff
+                    * shadow_factor;
+            }
+        }
+
+        heat
+    }
+
     #[allow(clippy::too_many_lines)]
     fn update_parachutes_and_heating(&mut self, dt: f64, events: &mut Vec<SimStepEvent>) {
         for vessel in &mut self.vessels {
@@ -987,9 +1118,8 @@ impl SimWorld {
                 }
             }
 
-            if !self.config.reentry_heating {
-                continue;
-            }
+            let exhaust_heat = Self::exhaust_heating_per_part(vessel);
+            let reentry_on = self.config.reentry_heating;
 
             let flow_dir = if speed > 1.0e-3 {
                 rel_vel / speed
@@ -998,36 +1128,40 @@ impl SimWorld {
             };
             let flow_perp = flow_dir.perp();
 
-            let shields: Vec<(f64, f64, f64, f64)> = vessel
-                .parts
-                .iter()
-                .filter_map(|p| match p.spec.kind {
-                    PartKind::HeatShield(hs) => {
-                        let world_p = (p.local_pos - vessel.com_local).rotate(vessel.angle);
-                        let half_w = 0.5 * p.spec.shape.bounding_size().x;
-                        let factor = if p.ablator_kg > 0.0 {
-                            hs.wake_shield_factor
-                        } else {
-                            (hs.wake_shield_factor * 8.0).clamp(0.25, 0.55)
-                        };
-                        Some((
-                            world_p.dot(flow_dir),
-                            world_p.dot(flow_perp),
-                            half_w,
-                            factor,
-                        ))
-                    }
-                    _ => None,
-                })
-                .collect();
+            let shields: Vec<(f64, f64, f64, f64)> = if reentry_on {
+                vessel
+                    .parts
+                    .iter()
+                    .filter_map(|p| match p.spec.kind {
+                        PartKind::HeatShield(hs) => {
+                            let world_p = (p.local_pos - vessel.com_local).rotate(vessel.angle);
+                            let half_w = 0.5 * p.spec.shape.bounding_size().x;
+                            let factor = if p.ablator_kg > 0.0 {
+                                hs.wake_shield_factor
+                            } else {
+                                (hs.wake_shield_factor * 8.0).clamp(0.25, 0.55)
+                            };
+                            Some((
+                                world_p.dot(flow_dir),
+                                world_p.dot(flow_perp),
+                                half_w,
+                                factor,
+                            ))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
 
-            let base_flux = if descending && max_rho > 0.0 && speed > 450.0 {
+            let base_flux = if reentry_on && descending && max_rho > 0.0 && speed > 450.0 {
                 REENTRY_HEAT_COEFF * max_rho.sqrt() * speed.powi(3)
             } else {
                 0.0
             };
 
-            for part in &mut vessel.parts {
+            for (part_idx, part) in vessel.parts.iter_mut().enumerate() {
                 let world_off = (part.local_pos - vessel.com_local).rotate(vessel.angle);
                 let proj = world_off.dot(flow_dir);
                 let lat = world_off.dot(flow_perp);
@@ -1044,11 +1178,13 @@ impl SimWorld {
                 };
 
                 let size = part.spec.shape.bounding_size();
-                let mut q_in = base_flux * wake_factor * size.x.max(0.5);
-                part.heat_flux_w_m2 = q_in;
+                let reentry_q = base_flux * wake_factor * size.x.max(0.5);
+                part.heat_flux_w_m2 = reentry_q;
                 part.shield_occlusion = (1.0 - wake_factor).clamp(0.0, 1.0);
+                let mut q_in = reentry_q + exhaust_heat.get(part_idx).copied().unwrap_or(0.0);
 
-                if matches!(part.spec.kind, PartKind::HeatShield(_))
+                if reentry_on
+                    && matches!(part.spec.kind, PartKind::HeatShield(_))
                     && part.ablator_kg > 0.0
                     && part.temperature_k > 700.0
                     && q_in > 0.0
@@ -2647,5 +2783,39 @@ mod tests {
         assert!(va < -0.5, "left vessel must bounce back: {va}");
         assert!(vb > 0.5, "right vessel must bounce back: {vb}");
         assert!(world.vessels[0].pos.distance(world.vessels[1].pos) > 2.0);
+    }
+
+    #[test]
+    fn engine_exhaust_overheats_and_burns_part_below_nozzle() {
+        let cat = default_part_catalog();
+        let bp = crate::lunar_capable_blueprint(&cat);
+        let mut world = SimWorld::with_earth_moon_vessel(&bp, &cat).expect("world");
+        world.trigger_active_stage();
+        world.trigger_active_stage();
+        if let Some(v) = world.active_vessel_mut() {
+            v.control.throttle = 1.0;
+        }
+        let parts_after_staging = world.active_vessel().map_or(0, |v| v.parts.len());
+        let mut peak_decoupler_temp_k = 0.0_f64;
+        for _ in 0..(20 * 120) {
+            world.step(1.0 / 120.0);
+            if let Some(v) = world.active_vessel() {
+                for p in &v.parts {
+                    if p.spec.id == "decoupler_stack" {
+                        peak_decoupler_temp_k = peak_decoupler_temp_k.max(p.temperature_k);
+                    }
+                }
+            }
+        }
+        let v = world.active_vessel().expect("vessel");
+        assert!(!v.crashed, "pod and engine must survive the burn");
+        assert!(
+            peak_decoupler_temp_k > 1_300.0,
+            "part in the exhaust plume must overheat: {peak_decoupler_temp_k:.0} K"
+        );
+        assert!(
+            v.parts.len() < parts_after_staging,
+            "exhaust must burn away the decoupler under the nozzle"
+        );
     }
 }

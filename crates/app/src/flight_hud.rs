@@ -2134,22 +2134,49 @@ fn update_floating_map_badges(
         entries.push((m.world_pos, lbl, col));
     }
 
+    // Labels are placed in priority order; a label that would cover an earlier one
+    // drops below it instead of drawing text on top of text.
+    let line_h = 14.0_f32;
+    let mut placed: Vec<(f32, f32, f32, f32)> = Vec::with_capacity(entries.len());
     for (slot, mut node, mut text, mut tcol) in badge_q {
+        let mut shown: Option<(f32, f32, &str, Color)> = None;
         if let Some((wpos, label, col)) = entries.get(slot.0) {
             let rpos = world_to_render_vec2(*wpos, origin);
             if let Ok(vp) = camera.world_to_viewport(cam_xform, rpos.extend(0.0))
                 && vp.x > 16.0
                 && vp.y > 16.0
-                && vp.x < window.width() - 80.0
-                && vp.y < window.height() - 24.0
             {
-                node.display = Display::Flex;
-                node.left = px(vp.x + 8.0);
-                node.top = px(vp.y - 10.0);
-                *text = Text::new(label);
-                tcol.0 = *col;
-                continue;
+                let label_w = label.chars().count() as f32 * 6.6 + 4.0;
+                let mut x = vp.x + 8.0;
+                let limit_x = (window.width() - label_w - 4.0).max(4.0);
+                if x > limit_x {
+                    x = (vp.x - 8.0 - label_w).max(4.0);
+                }
+                let mut y = vp.y - 10.0;
+                let limit_y = (window.height() - line_h - 4.0).max(0.0);
+                while y <= limit_y
+                    && placed.iter().any(|&(px, py, pw, ph)| {
+                        x < px + pw + 2.0
+                            && x + label_w + 2.0 > px
+                            && y < py + ph + 1.0
+                            && y + line_h + 1.0 > py
+                    })
+                {
+                    y += line_h + 1.0;
+                }
+                if y <= limit_y {
+                    placed.push((x, y, label_w, line_h));
+                    shown = Some((x, y, label.as_str(), *col));
+                }
             }
+        }
+        if let Some((x, y, label, col)) = shown {
+            node.display = Display::Flex;
+            node.left = px(x);
+            node.top = px(y);
+            *text = Text::new(label);
+            tcol.0 = col;
+            continue;
         }
         node.display = Display::None;
     }
@@ -2165,7 +2192,8 @@ fn format_navball_readout(flight: &FlightSimState) -> String {
     let up = (v.pos - body.pos).normalize_or_zero();
     let east = DVec2::new(up.y, -up.x);
     let nose = DVec2::Y.rotate(v.angle);
-    let pitch_deg = nose.dot(up).atan2(nose.dot(east)).to_degrees();
+    // Elevation above the local horizon: +90 deg is straight up, -90 deg straight down.
+    let pitch_deg = nose.dot(up).clamp(-1.0, 1.0).asin().to_degrees();
     let rel_v = v.vel - body.vel;
     let v_vert = rel_v.dot(up);
     let v_horiz = rel_v.dot(east);

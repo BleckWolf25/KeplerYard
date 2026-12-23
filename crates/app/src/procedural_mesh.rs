@@ -203,7 +203,7 @@ pub fn build_trajectory_ribbon_mesh(
     if points.len() < 2 {
         return assemble_2d_mesh(Vec::new(), Vec::new(), Vec::new());
     }
-    let hw = half_width_m.max(0.1);
+    let hw = half_width_m.max(0.001);
     let n = points.len();
     let mut positions = Vec::with_capacity(n * 2);
     let mut uvs = Vec::with_capacity(n * 2);
