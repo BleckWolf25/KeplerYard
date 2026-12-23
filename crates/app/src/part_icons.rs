@@ -7,8 +7,8 @@
 //! @summary Creates and manages procedural part preview icons and UI icons for the editor and flight HUD
 //!
 //! @description
-//! Procedurally generates part preview icons for the VAB editor and UI icons for the flight HUD. 
-//! The part previews are rendered to offscreen textures using a dedicated 2D camera and 
+//! Procedurally generates part preview icons for the VAB editor and UI icons for the flight HUD.
+//! The part previews are rendered to offscreen textures using a dedicated 2D camera and
 //! orthographic projection, while the UI icons are rasterized from embedded Lucide SVGs.
 //!
 //! @since 09/12/2026

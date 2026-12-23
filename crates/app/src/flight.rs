@@ -1095,9 +1095,10 @@ fn step_flight_controls_and_physics(
 
     let stage_clicked = flight.stage_requested;
     flight.stage_requested = false;
-    if (keys.just_pressed(KeyCode::Space) || stage_clicked)
-        && let Some(outcome) = flight.world.trigger_active_stage()
-    {
+    let stage_input = keys.just_pressed(KeyCode::Space) || stage_clicked;
+    if stage_input && clock.warp_factor() < 1.0 {
+        flight.status_banner = String::from("Cannot stage while paused.");
+    } else if stage_input && let Some(outcome) = flight.world.trigger_active_stage() {
         flight.staging_count += 1;
         flight.status_banner = format!(
             "Stage {} fired ({} eng, {} sep, {} chute).",
@@ -1767,7 +1768,8 @@ fn sync_flight_visuals_and_hud(
         if let (Some(ghost_m), Some(moon)) = (
             pred.planned_moon_ghost_pos.or(pred.moon_ghost_pos),
             state.flight.world.bodies.get(1),
-        ) && ghost_clear_of_moon(ghost_m, moon) {
+        ) && ghost_clear_of_moon(ghost_m, moon)
+        {
             let gp = world_to_render_vec2(ghost_m, *origin);
             *visibility = Visibility::Visible;
             tf.translation.x = gp.x;
@@ -1893,7 +1895,8 @@ fn draw_orbital_and_transfer_gizmos(
         pred.planned_moon_ghost_pos.or(pred.moon_ghost_pos),
         flight.world.bodies.first(),
         flight.world.bodies.get(1),
-    ) && ghost_clear_of_moon(ghost_m, moon) {
+    ) && ghost_clear_of_moon(ghost_m, moon)
+    {
         let gp = world_to_render_vec2(ghost_m, origin);
         gizmos.circle_2d(
             gp,

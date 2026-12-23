@@ -8,8 +8,8 @@
 //!
 //! @description
 //! This module implements the main menu UI for Kepler Yard, including the sidebar navigation, overview page,
-//! missions page, saved flights page, and settings page. 
-//! It handles user interactions such as navigating between pages, launching presets, 
+//! missions page, saved flights page, and settings page.
+//! It handles user interactions such as navigating between pages, launching presets,
 //! loading saved flights, and toggling settings.
 //!
 //! @since 09/12/2026

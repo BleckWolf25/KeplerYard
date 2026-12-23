@@ -588,7 +588,11 @@ type FlightButtonStyleQuery<'w, 's> = Query<
     'w,
     's,
     (&'static Hovered, Has<Pressed>, &'static mut BackgroundColor),
-    (Or<(Changed<Hovered>, Added<Pressed>)>, With<Button>),
+    (
+        Or<(Changed<Hovered>, Added<Pressed>)>,
+        With<Button>,
+        Without<crate::window_bar::WindowBarButton>,
+    ),
 >;
 
 // ---------- DECLARATIONS / IMPLEMENTATION
@@ -1842,7 +1846,12 @@ pub fn style_flight_buttons_on_change(mut buttons: FlightButtonStyleQuery<'_, '_
 
 pub fn style_flight_buttons_on_release(
     mut removed_pressed: RemovedComponents<'_, '_, Pressed>,
-    mut buttons: Query<'_, '_, (&Hovered, &mut BackgroundColor), With<Button>>,
+    mut buttons: Query<
+        '_,
+        '_,
+        (&Hovered, &mut BackgroundColor),
+        (With<Button>, Without<crate::window_bar::WindowBarButton>),
+    >,
 ) {
     for entity in removed_pressed.read() {
         if let Ok((hovered, mut bg)) = buttons.get_mut(entity) {

@@ -319,7 +319,11 @@ type ButtonStyleQuery<'w, 's> = Query<
         Has<LaunchButtonMarker>,
         &'static mut BackgroundColor,
     ),
-    (Or<(Changed<Hovered>, Added<Pressed>)>, With<Button>),
+    (
+        Or<(Changed<Hovered>, Added<Pressed>)>,
+        With<Button>,
+        Without<crate::window_bar::WindowBarButton>,
+    ),
 >;
 
 type PalettePressQuery<'w, 's> = Query<'w, 's, &'static PaletteButton, Added<Pressed>>;
@@ -1543,7 +1547,7 @@ fn style_buttons_on_release(
         '_,
         '_,
         (&Hovered, Has<LaunchButtonMarker>, &mut BackgroundColor),
-        With<Button>,
+        (With<Button>, Without<crate::window_bar::WindowBarButton>),
     >,
 ) {
     for entity in removed_pressed.read() {

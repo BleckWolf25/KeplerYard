@@ -304,7 +304,12 @@ pub fn load_settings() -> Result<(bool, bool, bool, bool), String> {
             }
         }
     }
-    Ok((fullscreen, tutorial, show_on_screen_controls, custom_window_bar))
+    Ok((
+        fullscreen,
+        tutorial,
+        show_on_screen_controls,
+        custom_window_bar,
+    ))
 }
 
 #[cfg(test)]

@@ -56,7 +56,7 @@ struct WindowBarResizeLayer;
 
 /// One of the three title bar buttons.
 #[derive(Component, Clone, Copy)]
-struct WindowBarButton(WindowBarButtonKind);
+pub struct WindowBarButton(WindowBarButtonKind);
 
 /// Marks the icon inside the maximize button, which changes to restore while maximized.
 #[derive(Component)]
@@ -155,20 +155,18 @@ fn spawn_window_bar(mut commands: Commands<'_, '_>, icons: Res<'_, PartIconRegis
 }
 
 fn spawn_drag_region(parent: &mut ChildSpawnerCommands<'_>, icons: &PartIconRegistry) {
-    let mut region = parent.spawn((
-        Node {
-            position_type: PositionType::Absolute,
-            left: px(0.0),
-            right: px(BAR_BUTTONS_TOTAL_WIDTH),
-            top: px(0.0),
-            bottom: px(0.0),
-            flex_direction: FlexDirection::Row,
-            align_items: AlignItems::Center,
-            column_gap: px(8.0),
-            padding: UiRect::axes(px(12.0), px(0.0)),
-            ..default()
-        },
-    ));
+    let mut region = parent.spawn((Node {
+        position_type: PositionType::Absolute,
+        left: px(0.0),
+        right: px(BAR_BUTTONS_TOTAL_WIDTH),
+        top: px(0.0),
+        bottom: px(0.0),
+        flex_direction: FlexDirection::Row,
+        align_items: AlignItems::Center,
+        column_gap: px(8.0),
+        padding: UiRect::axes(px(12.0), px(0.0)),
+        ..default()
+    },));
     region.observe(
         move |ev: On<'_, '_, PointerPress>, mut requests: ResMut<'_, WindowBarRequests>| {
             if ev.button == PointerButton::Primary {
@@ -381,15 +379,13 @@ fn spawn_resize_handles(layer: &mut ChildSpawnerCommands<'_>) {
     ];
 
     for (direction, node) in handles {
-        layer
-            .spawn((node, BackgroundColor(Color::NONE)))
-            .observe(
-                move |ev: On<'_, '_, PointerPress>, mut requests: ResMut<'_, WindowBarRequests>| {
-                    if ev.button == PointerButton::Primary {
-                        requests.resize = Some(direction);
-                    }
-                },
-            );
+        layer.spawn((node, BackgroundColor(Color::NONE))).observe(
+            move |ev: On<'_, '_, PointerPress>, mut requests: ResMut<'_, WindowBarRequests>| {
+                if ev.button == PointerButton::Primary {
+                    requests.resize = Some(direction);
+                }
+            },
+        );
     }
 }
 
@@ -523,7 +519,10 @@ fn sync_maximize_button_icon(
 
 fn style_window_bar_buttons(
     mut buttons: Query<
-        '_, '_, (&WindowBarButton, &Hovered, &mut BackgroundColor), Changed<Hovered>
+        '_,
+        '_,
+        (&WindowBarButton, &Hovered, &mut BackgroundColor),
+        Changed<Hovered>,
     >,
 ) {
     for (button, hovered, mut background) in &mut buttons {
