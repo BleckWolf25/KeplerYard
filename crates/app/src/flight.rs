@@ -1,6 +1,6 @@
 //! @file flight.rs
 //!
-//! @version 1.8.1
+//! @version 1.8.2
 //! @author BleckWolf25
 //! @license MIT
 //!
@@ -13,12 +13,11 @@
 //! parallax starfield/launchpad FX, and the 2D Navball HUD.
 //!
 //! @since 21/11/2026
-//! @updated 22/11/2026
+//! @updated 23/12/2026
 // The project header uses bare author metadata rather than doc-markdown code formatting.
 #![allow(clippy::doc_markdown)]
 
 // ---------- IMPORTS
-
 use crate::camera::{CameraZoomState, MainCamera, is_pointer_over_interactive_ui};
 use crate::flight_fx::{
     BurstSpec, FlightFxMarker, FxMeshCache, spawn_burst_ring_and_sparks, spawn_environment_fx,
@@ -234,8 +233,9 @@ type TrajectoryVisualQuery<'w, 's> = Query<
     'w,
     's,
     (
+        Entity,
         &'static FlightTrajectoryVisual,
-        &'static mut Mesh2d,
+        Option<&'static mut Mesh2d>,
         &'static mut Visibility,
         &'static MeshMaterial2d<TrajectoryMaterial>,
     ),
@@ -525,11 +525,8 @@ fn spawn_trajectory_and_ghost_visuals(
     commands: &mut Commands<'_, '_>,
     assets: &mut FlightAssets<'_>,
 ) {
-    let empty_mesh = assets.meshes.add(build_trajectory_ribbon_mesh(
-        &[],
-        FloatingOrigin::default(),
-        1.0,
-    ));
+    // No Mesh2d at spawn: the update system inserts the ribbon mesh on the first
+    // frame with at least two trajectory points, so no empty mesh is uploaded.
     let coast_mat = assets.traj_mats.add(TrajectoryMaterial {
         params: Vec4::new(0.0, 0.0, 36.0, 0.14),
         color: Vec4::new(0.24, 0.88, 1.0, 0.85),
@@ -537,7 +534,6 @@ fn spawn_trajectory_and_ghost_visuals(
     commands.spawn((
         FlightEntity,
         FlightTrajectoryVisual { planned: false },
-        Mesh2d(empty_mesh.clone()),
         MeshMaterial2d(coast_mat),
         Transform::from_xyz(0.0, 0.0, -4.2),
         Visibility::Hidden,
@@ -550,7 +546,6 @@ fn spawn_trajectory_and_ghost_visuals(
     commands.spawn((
         FlightEntity,
         FlightTrajectoryVisual { planned: true },
-        Mesh2d(empty_mesh),
         MeshMaterial2d(planned_mat),
         Transform::from_xyz(0.0, 0.0, -4.0),
         Visibility::Hidden,
@@ -1736,22 +1731,31 @@ fn sync_flight_visuals_and_hud(
     // Update shader-driven trajectory ribbons (comet highlight + dashed coast)
     let pred = &state.flight.last_prediction;
     let ribbon_hw = (1.6 * ortho_scale).max(0.15);
-    for (traj_vis, mut mesh_h, mut visibility, mat_h) in &mut queries.traj_q {
+    for (entity, traj_vis, mesh_h, mut visibility, mat_h) in &mut queries.traj_q {
         let pts = if traj_vis.planned {
             &pred.planned_points_world
         } else {
             &pred.points_world
         };
         if pts.len() >= 2 {
-            *visibility = Visibility::Visible;
             let new_mesh = build_trajectory_ribbon_mesh(pts, *origin, ribbon_hw);
-            let old = std::mem::replace(&mut mesh_h.0, assets.meshes.add(new_mesh));
-            assets.meshes.remove(old.id());
+            let new_handle = assets.meshes.add(new_mesh);
+            if let Some(mut mesh_h) = mesh_h {
+                let old = std::mem::replace(&mut mesh_h.0, new_handle);
+                assets.meshes.remove(old.id());
+            } else {
+                commands.entity(entity).insert(Mesh2d(new_handle));
+            }
+            *visibility = Visibility::Visible;
             if let Some(mut mat) = assets.traj_mats.get_mut(&mat_h.0) {
                 mat.params.x = elapsed;
             }
         } else {
             *visibility = Visibility::Hidden;
+            if let Some(mesh_h) = mesh_h {
+                commands.entity(entity).remove::<Mesh2d>();
+                assets.meshes.remove(mesh_h.0.id());
+            }
         }
     }
 
