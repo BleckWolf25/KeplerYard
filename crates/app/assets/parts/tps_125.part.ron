@@ -3,7 +3,7 @@ PartSpecRon(
     display_name: "TPS-125 Ablative Shield",
     category: AeroAndThermal,
     dry_mass_kg: 55.0,
-    shape: RoundedRect(width: 1.38, height: 0.24, corner_radius: 0.06),
+    shape: HeatShield(width: 1.38, height: 0.24),
     kind: HeatShield(ablator_kg: 115.0, wake_shield_factor: 0.04, ablation_onset_k: 1600.0, max_heat_flux_mw_m2: 18.0, max_heat_load_mj_m2: 350.0),
     stack_top: true,
     stack_bottom: true,

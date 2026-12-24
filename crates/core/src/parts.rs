@@ -1,6 +1,6 @@
 //! @file parts.rs
 //!
-//! @version 1.5.0
+//! @version 1.6.1
 //! @author BleckWolf25
 //! @license MIT
 //!
@@ -8,7 +8,8 @@
 //!
 //! @description
 //! Defines part categories, procedural shapes (`RoundedRect`, `Cone`, `Nozzle`, `Fin`, `Dome`,
-//! `LandingStrut`, `Booster`), mounting diameters, propellant chemistry, power and comms budgets,
+//! `LandingStrut`, `Booster`, `HeatShield`), mounting diameters, propellant chemistry,
+//! power and comms budgets,
 //! throttle and deploy envelopes, thermal and impact failure limits, SRBs, RCS, landing struts,
 //! nosecones, probe cores, tree-structured blueprints with rotation/mirroring/reparenting helpers,
 //! Center of Pressure, and pre-flight engineering validation checks.
@@ -77,6 +78,10 @@ pub enum PartShape {
         width: f64,
         height: f64,
         nozzle_width: f64,
+    },
+    HeatShield {
+        width: f64,
+        height: f64,
     },
 }
 
@@ -357,9 +362,9 @@ impl PartShape {
     #[must_use]
     pub const fn bounding_size(&self) -> DVec2 {
         match *self {
-            Self::RoundedRect { width, height, .. } | Self::Dome { width, height } => {
-                DVec2::new(width, height)
-            }
+            Self::RoundedRect { width, height, .. }
+            | Self::Dome { width, height }
+            | Self::HeatShield { width, height } => DVec2::new(width, height),
             Self::Cone {
                 bottom_width,
                 top_width,
@@ -777,10 +782,9 @@ pub fn default_part_catalog() -> PartCatalog {
         display_name: String::from("TPS-125 Ablative Shield"),
         category: PartCategory::AeroAndThermal,
         dry_mass_kg: 55.0,
-        shape: PartShape::RoundedRect {
+        shape: PartShape::HeatShield {
             width: 1.38,
             height: 0.24,
-            corner_radius: 0.06,
         },
         kind: PartKind::HeatShield(HeatShieldSpec {
             ablator_kg: 115.0,

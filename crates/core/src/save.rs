@@ -1,6 +1,6 @@
 //! @file save.rs
 //!
-//! @version 1.5.0
+//! @version 1.6.1
 //! @author BleckWolf25
 //! @license MIT
 //!
@@ -549,6 +549,11 @@ fn write_part_spec(out: &mut Vec<u8>, s: &PartSpec) {
             write_f64(out, height);
             write_f64(out, nozzle_width);
         }
+        PartShape::HeatShield { width, height } => {
+            write_u8(out, 7);
+            write_f64(out, width);
+            write_f64(out, height);
+        }
     }
 
     match s.kind {
@@ -713,6 +718,10 @@ fn read_part_spec(r: &mut Reader<'_>, is_v6: bool) -> Result<PartSpec, SaveError
             width: r.read_f64()?,
             height: r.read_f64()?,
             nozzle_width: r.read_f64()?,
+        },
+        7 => PartShape::HeatShield {
+            width: r.read_f64()?,
+            height: r.read_f64()?,
         },
         other => return Err(SaveError::InvalidTag("PartShape", other)),
     };

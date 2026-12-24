@@ -1,18 +1,19 @@
 //! @file `procedural_mesh.rs`
 //!
-//! @version 1.3.1
+//! @version 1.4.0
 //! @author `BleckWolf25`
 //! @license MIT
 //!
 //! @summary Multi-ring SFS-inspired procedural 2D rocket meshes with per-ring cylindrical UVs
 //!
 //! @description
-//! Builds curved multi-ring CCW triangle meshes for pods, parabolic De Laval nozzles, solid
-//! boosters with nose cones and flared exhaust skirts, rounded tanks, mirrored delta fins,
-//! landing struts, parachute canisters, and multi-gore deployed canopies.
+//! Builds curved multi-ring CCW triangle meshes for pods, tangent-ogive nose caps, parabolic
+//! De Laval nozzles, solid boosters with nose cones and flared exhaust skirts, rounded tanks,
+//! shallow spherical heat-shield caps with ablator lips, mirrored delta fins, landing struts,
+//! parachute canisters, and multi-gore deployed canopies.
 //!
 //! @since 21/11/2026
-//! @updated 23/12/2026
+//! @updated 24/12/2026
 
 // ---------- IMPORTS
 
@@ -69,6 +70,9 @@ pub fn build_part_mesh(shape: &PartShape, mirrored: bool) -> Mesh {
             height,
             nozzle_width,
         } => build_booster_mesh(width as f32, height as f32, nozzle_width as f32),
+        PartShape::HeatShield { width, height } => {
+            build_heat_shield_mesh(width as f32, height as f32)
+        }
     }
 }
 
@@ -274,19 +278,48 @@ fn build_rounded_rect_mesh(w: f32, h: f32, radius: f32) -> Mesh {
 
 fn build_capsule_cone_mesh(bottom_w: f32, top_w: f32, h: f32) -> Mesh {
     let hh = h * 0.5;
+    // Slender cones are tangent-ogive nose caps: the half-width follows the ogive arc
+    // from the base radius to the tip cap, so the shoulder blends into the barrel.
+    if top_w < bottom_w * 0.4 {
+        let steps = 10_usize;
+        let base_r = (bottom_w * 0.5).max(0.01);
+        let rho = (base_r * base_r + h * h) / (2.0 * base_r);
+        let mut rings = Vec::with_capacity(steps + 1);
+        for i in 0..=steps {
+            let t = i as f32 / steps as f32;
+            let x = t * h;
+            let half = (rho * rho - x * x).max(0.0).sqrt() + base_r - rho;
+            rings.push((-hh + t * h, (2.0 * half).max(top_w)));
+        }
+        return build_stacked_strip_mesh(&rings, h);
+    }
     let steps = 8_usize;
     let mut rings = Vec::with_capacity(steps + 1);
     for i in 0..=steps {
         let t = i as f32 / steps as f32;
         let y = -hh + t * h;
-        let curve = if top_w < bottom_w * 0.4 {
-            t.powf(1.22)
-        } else {
-            t
-        };
-        let w = bottom_w * (1.0 - curve) + top_w * curve;
+        let w = bottom_w * (1.0 - t) + top_w * t;
         rings.push((y, w));
     }
+    build_stacked_strip_mesh(&rings, h)
+}
+
+/// Shallow spherical cap with a flat mounting face on top and an ablator lip around the rim.
+fn build_heat_shield_mesh(w: f32, h: f32) -> Mesh {
+    let hh = h * 0.5;
+    let r = (w * 0.5).max(0.01);
+    let cap_h = (h * 0.80).max(0.01);
+    let rho = (r * r + cap_h * cap_h) / (2.0 * cap_h);
+    let steps = 8_usize;
+    let mut rings = Vec::with_capacity(steps + 4);
+    // Heat face: the sphere pole sits at the bottom, the rim widens to full width.
+    for i in 0..=steps {
+        let s = cap_h * (i as f32 / steps as f32);
+        let half = (rho * rho - (rho - s) * (rho - s)).max(0.0).sqrt();
+        rings.push((-hh + s, (2.0 * half).max(0.02)));
+    }
+    rings.push((-hh + cap_h, w));
+    rings.push((hh, w * 0.96));
     build_stacked_strip_mesh(&rings, h)
 }
 

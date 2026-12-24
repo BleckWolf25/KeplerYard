@@ -1,6 +1,6 @@
 //! @file part_catalog.rs
 //!
-//! @version 1.5.0
+//! @version 1.6.1
 //! @author BleckWolf25
 //! @license MIT
 //!
@@ -123,6 +123,10 @@ pub enum PartShapeRon {
         width: f64,
         height: f64,
         nozzle_width: f64,
+    },
+    HeatShield {
+        width: f64,
+        height: f64,
     },
 }
 
@@ -373,6 +377,7 @@ impl From<PartShapeRon> for PartShape {
                 height,
                 nozzle_width,
             },
+            PartShapeRon::HeatShield { width, height } => Self::HeatShield { width, height },
         }
     }
 }
