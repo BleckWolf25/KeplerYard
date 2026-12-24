@@ -1,6 +1,6 @@
 //! @file part_catalog.rs
 //!
-//! @version 1.4.0
+//! @version 1.5.0
 //! @author BleckWolf25
 //! @license MIT
 //!
@@ -11,7 +11,7 @@
 //! `LandingStrut` silhouettes) and implements Bevy 0.20 `AssetLoader` for `PartSpecAsset`.
 //!
 //! @since 21/11/2026
-//! @updated 22/11/2026
+//! @updated 24/12/2026
 // The project header uses bare author metadata rather than doc-markdown code formatting.
 #![allow(clippy::doc_markdown)]
 
@@ -22,8 +22,8 @@ use bevy::asset::{AssetLoader, LoadContext};
 use bevy::prelude::*;
 use kepler_core::{
     DecouplerSpec, EngineSpec, FinSpec, HeatShieldSpec, LandingLegSpec, NoseConeSpec,
-    ParachuteSpec, PartCategory, PartKind, PartShape, PartSpec, PodSpec, RcsSpec, SrbSpec,
-    TankSpec,
+    ParachuteSpec, PartCategory, PartKind, PartShape, PartSpec, PodSpec, Propellant, RcsSpec,
+    SrbSpec, TankSpec,
 };
 use serde::Deserialize;
 use std::fmt;
@@ -32,23 +32,23 @@ use std::path::{Path, PathBuf};
 // ---------- CONSTANTS
 
 const FALLBACK_PART_ASSET_PATHS: [&str; 17] = [
-    "parts/command_pod.part.ron",
-    "parts/probe_core.part.ron",
-    "parts/parachute_mk1.part.ron",
-    "parts/heat_shield.part.ron",
-    "parts/nosecone.part.ron",
-    "parts/tank_small.part.ron",
-    "parts/tank_large.part.ron",
-    "parts/tank_heavy.part.ron",
-    "parts/engine_orbital.part.ron",
-    "parts/engine_booster.part.ron",
-    "parts/engine_heavy.part.ron",
-    "parts/srb_radial.part.ron",
-    "parts/rcs_block.part.ron",
-    "parts/decoupler_stack.part.ron",
-    "parts/decoupler_radial.part.ron",
-    "parts/landing_leg.part.ron",
-    "parts/fin_basic.part.ron",
+    "parts/cm_1a.part.ron",
+    "parts/iu_125.part.ron",
+    "parts/rec_220.part.ron",
+    "parts/tps_125.part.ron",
+    "parts/nc_125.part.ron",
+    "parts/rpx_1200.part.ron",
+    "parts/rpx_3600.part.ron",
+    "parts/rpx_8200.part.ron",
+    "parts/h_28v.part.ron",
+    "parts/k_110s.part.ron",
+    "parts/sc_240s.part.ron",
+    "parts/srm_135.part.ron",
+    "parts/rcs_4x250.part.ron",
+    "parts/sep_125.part.ron",
+    "parts/bsm_38.part.ron",
+    "parts/lg_125.part.ron",
+    "parts/fin_62.part.ron",
 ];
 
 // ---------- TYPES
@@ -68,6 +68,10 @@ pub struct PartSpecRon {
     pub drag_coeff: f64,
     pub max_impact_m_s: f64,
     pub max_temp_k: f64,
+    #[serde(default)]
+    pub diameter_m: f64,
+    #[serde(default)]
+    pub propellant: PropellantRon,
     pub base_color: [f32; 4],
     pub accent_color: [f32; 4],
     pub emissive_strength: f32,
@@ -128,6 +132,14 @@ pub enum PartKindRon {
         reaction_torque_nm: f64,
         #[serde(default = "default_true")]
         crewed: bool,
+        #[serde(default)]
+        wheel_saturation_nms: f64,
+        #[serde(default)]
+        power_draw_w: f64,
+        #[serde(default)]
+        battery_wh: f64,
+        #[serde(default)]
+        comms_range_km: f64,
     },
     Tank {
         fuel_capacity_kg: f64,
@@ -142,11 +154,19 @@ pub enum PartKindRon {
         sea_level_isp_s: Option<f64>,
         #[serde(default)]
         vacuum_isp_s: Option<f64>,
+        #[serde(default)]
+        min_throttle: f64,
+        #[serde(default)]
+        restarts: u32,
     },
     SolidBooster {
         max_thrust_n: f64,
         isp_s: f64,
         fuel_capacity_kg: f64,
+        #[serde(default)]
+        vacuum_isp_s: f64,
+        #[serde(default)]
+        throttleable: bool,
     },
     Decoupler {
         ejection_impulse_ns: f64,
@@ -154,24 +174,70 @@ pub enum PartKindRon {
     },
     Fin {
         lift_area_m2: f64,
+        #[serde(default)]
+        actuated: bool,
     },
     Rcs {
         thrust_n: f64,
         isp_s: f64,
+        #[serde(default)]
+        nozzle_count: u32,
     },
     Parachute {
         deployed_drag_area_m2: f64,
+        #[serde(default)]
+        max_deploy_mach: f64,
+        #[serde(default)]
+        max_deploy_q_pa: f64,
     },
     HeatShield {
         ablator_kg: f64,
         wake_shield_factor: f64,
+        #[serde(default)]
+        ablation_onset_k: f64,
+        #[serde(default)]
+        max_heat_flux_mw_m2: f64,
+        #[serde(default)]
+        max_heat_load_mj_m2: f64,
     },
     LandingLeg {
         impact_tolerance_m_s: f64,
+        #[serde(default)]
+        crush_core_limit_m_s: f64,
     },
     NoseCone {
         drag_reduction: f64,
+        #[serde(default)]
+        fineness_ratio: f64,
     },
+}
+
+#[derive(Deserialize, Clone, Copy, Debug, Default)]
+pub enum PropellantRon {
+    LoxRp1,
+    LoxCh4,
+    LoxLh2,
+    MmhNto,
+    Hydrazine,
+    ColdGas,
+    Apcp,
+    #[default]
+    None,
+}
+
+impl From<PropellantRon> for Propellant {
+    fn from(value: PropellantRon) -> Self {
+        match value {
+            PropellantRon::LoxRp1 => Self::LoxRp1,
+            PropellantRon::LoxCh4 => Self::LoxCh4,
+            PropellantRon::LoxLh2 => Self::LoxLh2,
+            PropellantRon::MmhNto => Self::MmhNto,
+            PropellantRon::Hydrazine => Self::Hydrazine,
+            PropellantRon::ColdGas => Self::ColdGas,
+            PropellantRon::Apcp => Self::Apcp,
+            PropellantRon::None => Self::None,
+        }
+    }
 }
 
 #[derive(Asset, TypePath, Clone, Debug)]
@@ -317,9 +383,17 @@ impl From<PartKindRon> for PartKind {
             PartKindRon::CommandPod {
                 reaction_torque_nm,
                 crewed,
+                wheel_saturation_nms,
+                power_draw_w,
+                battery_wh,
+                comms_range_km,
             } => Self::CommandPod(PodSpec {
                 reaction_torque_nm,
+                wheel_saturation_nms,
                 crewed,
+                power_draw_w,
+                battery_wh,
+                comms_range_km,
             }),
             PartKindRon::Tank { fuel_capacity_kg } => Self::Tank(TankSpec { fuel_capacity_kg }),
             PartKindRon::Engine {
@@ -329,6 +403,8 @@ impl From<PartKindRon> for PartKind {
                 sea_level_thrust_n,
                 sea_level_isp_s,
                 vacuum_isp_s,
+                min_throttle,
+                restarts,
             } => Self::Engine(EngineSpec {
                 max_thrust_n,
                 isp_s,
@@ -336,15 +412,21 @@ impl From<PartKindRon> for PartKind {
                 sea_level_thrust_n,
                 sea_level_isp_s,
                 vacuum_isp_s,
+                min_throttle,
+                restarts,
             }),
             PartKindRon::SolidBooster {
                 max_thrust_n,
                 isp_s,
                 fuel_capacity_kg,
+                vacuum_isp_s,
+                throttleable,
             } => Self::SolidBooster(SrbSpec {
                 max_thrust_n,
                 isp_s,
                 fuel_capacity_kg,
+                vacuum_isp_s,
+                throttleable,
             }),
             PartKindRon::Decoupler {
                 ejection_impulse_ns,
@@ -353,28 +435,58 @@ impl From<PartKindRon> for PartKind {
                 ejection_impulse_ns,
                 crossfeed,
             }),
-            PartKindRon::Fin { lift_area_m2 } => Self::Fin(FinSpec { lift_area_m2 }),
-            PartKindRon::Rcs { thrust_n, isp_s } => Self::Rcs(RcsSpec { thrust_n, isp_s }),
+            PartKindRon::Fin {
+                lift_area_m2,
+                actuated,
+            } => Self::Fin(FinSpec {
+                lift_area_m2,
+                actuated,
+            }),
+            PartKindRon::Rcs {
+                thrust_n,
+                isp_s,
+                nozzle_count,
+            } => Self::Rcs(RcsSpec {
+                thrust_n,
+                isp_s,
+                nozzle_count,
+            }),
             PartKindRon::Parachute {
                 deployed_drag_area_m2,
+                max_deploy_mach,
+                max_deploy_q_pa,
             } => Self::Parachute(ParachuteSpec {
                 deployed_drag_area_m2,
+                max_deploy_mach,
+                max_deploy_q_pa,
             }),
             PartKindRon::HeatShield {
                 ablator_kg,
                 wake_shield_factor,
+                ablation_onset_k,
+                max_heat_flux_mw_m2,
+                max_heat_load_mj_m2,
             } => Self::HeatShield(HeatShieldSpec {
                 ablator_kg,
                 wake_shield_factor,
+                ablation_onset_k,
+                max_heat_flux_mw_m2,
+                max_heat_load_mj_m2,
             }),
             PartKindRon::LandingLeg {
                 impact_tolerance_m_s,
+                crush_core_limit_m_s,
             } => Self::LandingLeg(LandingLegSpec {
                 impact_tolerance_m_s,
+                crush_core_limit_m_s,
             }),
-            PartKindRon::NoseCone { drag_reduction } => {
-                Self::NoseCone(NoseConeSpec { drag_reduction })
-            }
+            PartKindRon::NoseCone {
+                drag_reduction,
+                fineness_ratio,
+            } => Self::NoseCone(NoseConeSpec {
+                drag_reduction,
+                fineness_ratio,
+            }),
         }
     }
 }
@@ -401,6 +513,8 @@ impl AssetLoader for PartRonLoader {
             dry_mass_kg: parsed.dry_mass_kg,
             shape: parsed.shape.into(),
             kind: parsed.kind.into(),
+            diameter_m: parsed.diameter_m,
+            propellant: parsed.propellant.into(),
             stack_top: parsed.stack_top,
             stack_bottom: parsed.stack_bottom,
             radial_attach: parsed.radial_attach,

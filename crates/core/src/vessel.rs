@@ -1063,13 +1063,13 @@ mod tests {
         let upper_fuel_before = vessel
             .parts
             .iter()
-            .find(|p| p.spec.id == "tank_small")
+            .find(|p| p.spec.id == "rpx_1200")
             .map_or(0.0, |p| p.fuel_kg);
         vessel.consume_propellant(1.0);
         let upper_fuel_after = vessel
             .parts
             .iter()
-            .find(|p| p.spec.id == "tank_small")
+            .find(|p| p.spec.id == "rpx_1200")
             .map_or(0.0, |p| p.fuel_kg);
         assert!((upper_fuel_before - upper_fuel_after).abs() < 1.0e-12);
 
@@ -1093,10 +1093,10 @@ mod tests {
     fn radial_decoupler_ejects_laterally_not_downward() {
         let cat = default_part_catalog();
         let mut bp = VesselBlueprint::new("RadialEject");
-        let pod = bp.add_root("command_pod", 1);
+        let pod = bp.add_root("cm_1a", 1);
         let tank = bp.attach_child(
             pod,
-            "tank_small",
+            "rpx_1200",
             AttachKind::StackBottom,
             DVec2::new(0.0, -1.5),
             0.0,
@@ -1104,7 +1104,7 @@ mod tests {
         );
         let pylon = bp.attach_child(
             tank,
-            "decoupler_radial",
+            "bsm_38",
             AttachKind::RadialLeft,
             DVec2::new(-0.785, -1.5),
             0.0,
@@ -1112,7 +1112,7 @@ mod tests {
         );
         bp.attach_child(
             pylon,
-            "srb_radial",
+            "srm_135",
             AttachKind::RadialLeft,
             DVec2::new(-1.42, -1.5),
             0.0,

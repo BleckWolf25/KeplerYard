@@ -1,6 +1,6 @@
 //! @file save.rs
 //!
-//! @version 1.4.0
+//! @version 1.5.0
 //! @author BleckWolf25
 //! @license MIT
 //!
@@ -12,7 +12,7 @@
 //! `f64` bit patterns with zero external serialization crates in `core`.
 //!
 //! @since 21/11/2026
-//! @updated 22/11/2026
+//! @updated 24/12/2026
 // The project header uses bare author metadata rather than doc-markdown code formatting.
 #![allow(clippy::doc_markdown)]
 
@@ -22,8 +22,8 @@ use crate::body::{AtmosphereParams, CelestialBody};
 use crate::math::DVec2;
 use crate::parts::{
     AttachKind, DecouplerSpec, EngineSpec, FinSpec, HeatShieldSpec, LandingLegSpec, NoseConeSpec,
-    ParachuteSpec, PartCategory, PartKind, PartShape, PartSpec, PlacedPart, PodSpec, RcsSpec,
-    SrbSpec, TankSpec, VesselBlueprint,
+    ParachuteSpec, PartCategory, PartKind, PartShape, PartSpec, PlacedPart, PodSpec, Propellant,
+    RcsSpec, SrbSpec, TankSpec, VesselBlueprint,
 };
 use crate::sim::{SimConfig, SimWorld, Sun};
 use crate::vessel::{FlightControlInput, PartState, SasMode, Vessel};
@@ -32,7 +32,8 @@ use core::fmt;
 // ---------- CONSTANTS
 
 const MAGIC_WORLD_V4: &[u8; 8] = b"KYWORLD4";
-const MAGIC_WORLD: &[u8; 8] = b"KYWORLD5";
+const MAGIC_WORLD_V5: &[u8; 8] = b"KYWORLD5";
+const MAGIC_WORLD: &[u8; 8] = b"KYWORLD6";
 const MAGIC_BLUEPRINT: &[u8; 8] = b"KYCRAFT4";
 
 // ---------- TYPES
@@ -151,13 +152,17 @@ pub fn save_world_bytes(world: &SimWorld) -> Vec<u8> {
 pub fn load_world_bytes(bytes: &[u8]) -> Result<SimWorld, SaveError> {
     let mut r = Reader::new(bytes);
     let magic = r.read_bytes(8)?;
-    let is_v5 = if magic == MAGIC_WORLD {
-        true
+    let version = if magic == MAGIC_WORLD {
+        6_u8
+    } else if magic == MAGIC_WORLD_V5 {
+        5_u8
     } else if magic == MAGIC_WORLD_V4 {
-        false
+        4_u8
     } else {
         return Err(SaveError::InvalidMagic);
     };
+    let is_v5 = version >= 5;
+    let is_v6 = version >= 6;
     let time_s = r.read_f64()?;
     let active_vessel_id = r.read_opt_u64()?;
     let next_vessel_id = r.read_u64()?;
@@ -172,7 +177,7 @@ pub fn load_world_bytes(bytes: &[u8]) -> Result<SimWorld, SaveError> {
     let vessel_count = r.read_u32()? as usize;
     let mut vessels = Vec::with_capacity(vessel_count.min(4096));
     for _ in 0..vessel_count {
-        vessels.push(read_vessel(&mut r, is_v5)?);
+        vessels.push(read_vessel(&mut r, is_v5, is_v6)?);
     }
 
     let sun = if is_v5 {
@@ -551,6 +556,10 @@ fn write_part_spec(out: &mut Vec<u8>, s: &PartSpec) {
             write_u8(out, 0);
             write_f64(out, p.reaction_torque_nm);
             write_bool(out, p.crewed);
+            write_f64(out, p.wheel_saturation_nms);
+            write_f64(out, p.power_draw_w);
+            write_f64(out, p.battery_wh);
+            write_f64(out, p.comms_range_km);
         }
         PartKind::Tank(t) => {
             write_u8(out, 1);
@@ -564,6 +573,8 @@ fn write_part_spec(out: &mut Vec<u8>, s: &PartSpec) {
             write_optional_f64(out, e.sea_level_thrust_n);
             write_optional_f64(out, e.sea_level_isp_s);
             write_optional_f64(out, e.vacuum_isp_s);
+            write_f64(out, e.min_throttle);
+            write_u32(out, e.restarts);
         }
         PartKind::Decoupler(d) => {
             write_u8(out, 3);
@@ -573,34 +584,45 @@ fn write_part_spec(out: &mut Vec<u8>, s: &PartSpec) {
         PartKind::Fin(f) => {
             write_u8(out, 4);
             write_f64(out, f.lift_area_m2);
+            write_bool(out, f.actuated);
         }
         PartKind::Rcs(rc) => {
             write_u8(out, 5);
             write_f64(out, rc.thrust_n);
             write_f64(out, rc.isp_s);
+            write_u32(out, rc.nozzle_count);
         }
         PartKind::Parachute(ch) => {
             write_u8(out, 6);
             write_f64(out, ch.deployed_drag_area_m2);
+            write_f64(out, ch.max_deploy_mach);
+            write_f64(out, ch.max_deploy_q_pa);
         }
         PartKind::HeatShield(hs) => {
             write_u8(out, 7);
             write_f64(out, hs.ablator_kg);
             write_f64(out, hs.wake_shield_factor);
+            write_f64(out, hs.ablation_onset_k);
+            write_f64(out, hs.max_heat_flux_mw_m2);
+            write_f64(out, hs.max_heat_load_mj_m2);
         }
         PartKind::SolidBooster(srb) => {
             write_u8(out, 8);
             write_f64(out, srb.max_thrust_n);
             write_f64(out, srb.isp_s);
             write_f64(out, srb.fuel_capacity_kg);
+            write_f64(out, srb.vacuum_isp_s);
+            write_bool(out, srb.throttleable);
         }
         PartKind::LandingLeg(leg) => {
             write_u8(out, 9);
             write_f64(out, leg.impact_tolerance_m_s);
+            write_f64(out, leg.crush_core_limit_m_s);
         }
         PartKind::NoseCone(nc) => {
             write_u8(out, 10);
             write_f64(out, nc.drag_reduction);
+            write_f64(out, nc.fineness_ratio);
         }
     }
 
@@ -610,10 +632,39 @@ fn write_part_spec(out: &mut Vec<u8>, s: &PartSpec) {
     write_f64(out, s.drag_coeff);
     write_f64(out, s.max_impact_m_s);
     write_f64(out, s.max_temp_k);
+    write_f64(out, s.diameter_m);
+    write_u8(out, propellant_tag(s.propellant));
+}
+
+const fn propellant_tag(p: Propellant) -> u8 {
+    match p {
+        Propellant::LoxRp1 => 0,
+        Propellant::LoxCh4 => 1,
+        Propellant::LoxLh2 => 2,
+        Propellant::MmhNto => 3,
+        Propellant::Hydrazine => 4,
+        Propellant::ColdGas => 5,
+        Propellant::Apcp => 6,
+        Propellant::None => 7,
+    }
+}
+
+fn read_propellant(r: &mut Reader<'_>) -> Result<Propellant, SaveError> {
+    match r.read_u8()? {
+        0 => Ok(Propellant::LoxRp1),
+        1 => Ok(Propellant::LoxCh4),
+        2 => Ok(Propellant::LoxLh2),
+        3 => Ok(Propellant::MmhNto),
+        4 => Ok(Propellant::Hydrazine),
+        5 => Ok(Propellant::ColdGas),
+        6 => Ok(Propellant::Apcp),
+        7 => Ok(Propellant::None),
+        other => Err(SaveError::InvalidTag("Propellant", other)),
+    }
 }
 
 #[allow(clippy::too_many_lines)]
-fn read_part_spec(r: &mut Reader<'_>) -> Result<PartSpec, SaveError> {
+fn read_part_spec(r: &mut Reader<'_>, is_v6: bool) -> Result<PartSpec, SaveError> {
     let id = r.read_string()?;
     let display_name = r.read_string()?;
     let category = match r.read_u8()? {
@@ -670,6 +721,10 @@ fn read_part_spec(r: &mut Reader<'_>) -> Result<PartSpec, SaveError> {
         0 => PartKind::CommandPod(PodSpec {
             reaction_torque_nm: r.read_f64()?,
             crewed: r.read_bool()?,
+            wheel_saturation_nms: if is_v6 { r.read_f64()? } else { 0.0 },
+            power_draw_w: if is_v6 { r.read_f64()? } else { 0.0 },
+            battery_wh: if is_v6 { r.read_f64()? } else { 0.0 },
+            comms_range_km: if is_v6 { r.read_f64()? } else { 0.0 },
         }),
         1 => PartKind::Tank(TankSpec {
             fuel_capacity_kg: r.read_f64()?,
@@ -681,6 +736,8 @@ fn read_part_spec(r: &mut Reader<'_>) -> Result<PartSpec, SaveError> {
             sea_level_thrust_n: r.read_opt_f64()?,
             sea_level_isp_s: r.read_opt_f64()?,
             vacuum_isp_s: r.read_opt_f64()?,
+            min_throttle: if is_v6 { r.read_f64()? } else { 0.0 },
+            restarts: if is_v6 { r.read_u32()? } else { 1 },
         }),
         3 => PartKind::Decoupler(DecouplerSpec {
             ejection_impulse_ns: r.read_f64()?,
@@ -688,28 +745,39 @@ fn read_part_spec(r: &mut Reader<'_>) -> Result<PartSpec, SaveError> {
         }),
         4 => PartKind::Fin(FinSpec {
             lift_area_m2: r.read_f64()?,
+            actuated: if is_v6 { r.read_bool()? } else { false },
         }),
         5 => PartKind::Rcs(RcsSpec {
             thrust_n: r.read_f64()?,
             isp_s: r.read_f64()?,
+            nozzle_count: if is_v6 { r.read_u32()? } else { 1 },
         }),
         6 => PartKind::Parachute(ParachuteSpec {
             deployed_drag_area_m2: r.read_f64()?,
+            max_deploy_mach: if is_v6 { r.read_f64()? } else { 0.0 },
+            max_deploy_q_pa: if is_v6 { r.read_f64()? } else { 0.0 },
         }),
         7 => PartKind::HeatShield(HeatShieldSpec {
             ablator_kg: r.read_f64()?,
             wake_shield_factor: r.read_f64()?,
+            ablation_onset_k: if is_v6 { r.read_f64()? } else { 0.0 },
+            max_heat_flux_mw_m2: if is_v6 { r.read_f64()? } else { 0.0 },
+            max_heat_load_mj_m2: if is_v6 { r.read_f64()? } else { 0.0 },
         }),
         8 => PartKind::SolidBooster(SrbSpec {
             max_thrust_n: r.read_f64()?,
             isp_s: r.read_f64()?,
             fuel_capacity_kg: r.read_f64()?,
+            vacuum_isp_s: if is_v6 { r.read_f64()? } else { 0.0 },
+            throttleable: if is_v6 { r.read_bool()? } else { false },
         }),
         9 => PartKind::LandingLeg(LandingLegSpec {
             impact_tolerance_m_s: r.read_f64()?,
+            crush_core_limit_m_s: if is_v6 { r.read_f64()? } else { 0.0 },
         }),
         10 => PartKind::NoseCone(NoseConeSpec {
             drag_reduction: r.read_f64()?,
+            fineness_ratio: if is_v6 { r.read_f64()? } else { 0.0 },
         }),
         other => return Err(SaveError::InvalidTag("PartKind", other)),
     };
@@ -727,6 +795,12 @@ fn read_part_spec(r: &mut Reader<'_>) -> Result<PartSpec, SaveError> {
         drag_coeff: r.read_f64()?,
         max_impact_m_s: r.read_f64()?,
         max_temp_k: r.read_f64()?,
+        diameter_m: if is_v6 { r.read_f64()? } else { 0.0 },
+        propellant: if is_v6 {
+            read_propellant(r)?
+        } else {
+            Propellant::None
+        },
     })
 }
 
@@ -753,13 +827,13 @@ fn write_part_state(out: &mut Vec<u8>, p: &PartState) {
     write_f64(out, p.shield_occlusion);
 }
 
-fn read_part_state(r: &mut Reader<'_>, is_v5: bool) -> Result<PartState, SaveError> {
+fn read_part_state(r: &mut Reader<'_>, is_v5: bool, is_v6: bool) -> Result<PartState, SaveError> {
     Ok(PartState {
         instance_id: r.read_u64()?,
         parent_id: r.read_opt_u64()?,
         attach_kind: read_attach_kind(r)?,
         mirrored: r.read_bool()?,
-        spec: read_part_spec(r)?,
+        spec: read_part_spec(r, is_v6)?,
         local_pos: r.read_dvec2()?,
         local_rot: r.read_f64()?,
         stage: r.read_u32()?,
@@ -828,7 +902,7 @@ fn write_vessel(out: &mut Vec<u8>, v: &Vessel) {
     write_dvec2(out, v.control.rcs_translate);
 }
 
-fn read_vessel(r: &mut Reader<'_>, is_v5: bool) -> Result<Vessel, SaveError> {
+fn read_vessel(r: &mut Reader<'_>, is_v5: bool, is_v6: bool) -> Result<Vessel, SaveError> {
     let id = r.read_u64()?;
     let name = r.read_string()?;
     let is_debris = r.read_bool()?;
@@ -839,7 +913,7 @@ fn read_vessel(r: &mut Reader<'_>, is_v5: bool) -> Result<Vessel, SaveError> {
     let count = r.read_u32()? as usize;
     let mut parts = Vec::with_capacity(count.min(4096));
     for _ in 0..count {
-        parts.push(read_part_state(r, is_v5)?);
+        parts.push(read_part_state(r, is_v5, is_v6)?);
     }
     Ok(Vessel {
         id,
@@ -884,7 +958,7 @@ mod tests {
         let mut bp = lunar_capable_blueprint(&cat);
         bp.attach_child(
             1,
-            "landing_leg",
+            "lg_125",
             AttachKind::RadialLeft,
             DVec2::new(-0.9, -0.5),
             0.0,

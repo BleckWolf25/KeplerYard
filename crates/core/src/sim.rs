@@ -994,8 +994,7 @@ impl SimWorld {
             let axis = DVec2::new(0.0, -1.0).rotate(eng.local_rot);
             let lateral_axis = axis.perp();
             let eng_size = eng.spec.shape.bounding_size();
-            let exit =
-                eng.local_pos + DVec2::new(0.0, -0.5 * eng_size.y).rotate(eng.local_rot);
+            let exit = eng.local_pos + DVec2::new(0.0, -0.5 * eng_size.y).rotate(eng.local_rot);
             let exit_radius = (0.45 * eng_size.x).max(0.12);
             let plume_len = (eng_size.x * 4.4).max(1.0);
             let decay_len = (2.4 * exit_radius).max(0.35);
@@ -1990,7 +1989,7 @@ mod tests {
 
         let cat = default_part_catalog();
         let mut bp = VesselBlueprint::new("Probe");
-        bp.add_root("command_pod", 0);
+        bp.add_root("cm_1a", 0);
         let mut vessel = Vessel::from_blueprint(1, &bp, &cat).expect("valid probe");
         vessel.pos = DVec2::new(r_p, 0.0);
         vessel.vel = DVec2::new(0.0, v_p);
@@ -2069,10 +2068,10 @@ mod tests {
     fn zero_g_burn_matches_tsiolkovsky_rocket_equation() {
         let cat = default_part_catalog();
         let mut bp = VesselBlueprint::new("BurnTest");
-        let pod = bp.add_root("command_pod", 0);
+        let pod = bp.add_root("cm_1a", 0);
         let tank = bp.attach_child(
             pod,
-            "tank_small",
+            "rpx_1200",
             AttachKind::StackBottom,
             DVec2::new(0.0, -1.5),
             0.0,
@@ -2080,7 +2079,7 @@ mod tests {
         );
         bp.attach_child(
             tank,
-            "engine_orbital",
+            "h_28v",
             AttachKind::StackBottom,
             DVec2::new(0.0, -2.925),
             0.0,
@@ -2101,7 +2100,11 @@ mod tests {
 
         let v = world.active_vessel().expect("vessel exists");
         let m1 = v.total_mass_kg;
-        let expected_dv = 340.0 * G0 * (m0 / m1).ln();
+        let engine_isp = cat.get("h_28v").map_or(0.0, |spec| match spec.kind {
+            PartKind::Engine(e) => e.vacuum_isp_s(),
+            _ => 0.0,
+        });
+        let expected_dv = engine_isp * G0 * (m0 / m1).ln();
         let actual_dv = v.vel.length();
         assert!(
             (actual_dv - expected_dv).abs() < 1.0e-4,
@@ -2114,7 +2117,7 @@ mod tests {
         let mut rng = SplitMix64::new(0x5EED_CAFE_BABE_1234);
         let cat = default_part_catalog();
         let mut bp = VesselBlueprint::new("PropProbe");
-        bp.add_root("command_pod", 0);
+        bp.add_root("cm_1a", 0);
 
         for case in 0..32 {
             let planet = CelestialBody::kepler_prime();
@@ -2196,7 +2199,7 @@ mod tests {
 
         let cat = default_part_catalog();
         let mut bp = VesselBlueprint::new("OrbitCheck");
-        bp.add_root("command_pod", 0);
+        bp.add_root("cm_1a", 0);
         let mut vessel = Vessel::from_blueprint(1, &bp, &cat).expect("valid probe");
         vessel.pos = planet.pos + DVec2::new(r_p, 0.0);
         vessel.vel = planet.vel + DVec2::new(0.0, v_p);
@@ -2229,7 +2232,7 @@ mod tests {
 
         let cat = default_part_catalog();
         let mut bp = VesselBlueprint::new("OrbitCheck");
-        bp.add_root("command_pod", 0);
+        bp.add_root("cm_1a", 0);
         let mut vessel = Vessel::from_blueprint(1, &bp, &cat).expect("valid probe");
         vessel.pos = DVec2::new(r_p, 0.0);
         vessel.vel = DVec2::new(0.0, v_p);
@@ -2260,7 +2263,7 @@ mod tests {
         let planet = CelestialBody::kepler_prime();
         let cat = default_part_catalog();
         let mut bp = VesselBlueprint::new("LandedProbe");
-        bp.add_root("command_pod", 0);
+        bp.add_root("cm_1a", 0);
         let mut vessel = Vessel::from_blueprint(1, &bp, &cat).expect("valid probe");
         vessel.pos = DVec2::new(planet.radius_m + 10.0, 0.0);
         vessel.landed = true;
@@ -2281,7 +2284,7 @@ mod tests {
         let radius = planet.radius_m;
         let cat = default_part_catalog();
         let mut bp = VesselBlueprint::new("ImpactProbe");
-        bp.add_root("command_pod", 0);
+        bp.add_root("cm_1a", 0);
         let mut vessel = Vessel::from_blueprint(1, &bp, &cat).expect("valid probe");
         vessel.pos = DVec2::new(0.0, radius + 1_000.0);
         vessel.vel = DVec2::new(100_000.0, -100_000.0);
@@ -2306,10 +2309,10 @@ mod tests {
     fn fins_stabilize_rocket_during_atmospheric_ascent() {
         let cat = default_part_catalog();
         let mut bp = VesselBlueprint::new("FinDart");
-        let pod = bp.add_root("command_pod", 0);
+        let pod = bp.add_root("cm_1a", 0);
         let tank = bp.attach_child(
             pod,
-            "tank_large",
+            "rpx_3600",
             AttachKind::StackBottom,
             DVec2::new(0.0, -2.3),
             0.0,
@@ -2317,7 +2320,7 @@ mod tests {
         );
         bp.attach_child(
             tank,
-            "fin_basic",
+            "fin_62",
             AttachKind::RadialLeft,
             DVec2::new(-1.21, -3.5),
             0.0,
@@ -2325,7 +2328,7 @@ mod tests {
         );
         bp.attach_child(
             tank,
-            "fin_basic",
+            "fin_62",
             AttachKind::RadialRight,
             DVec2::new(1.21, -3.5),
             0.0,
@@ -2360,10 +2363,10 @@ mod tests {
     fn heat_shield_ablates_and_protects_reentry_capsule() {
         let cat = default_part_catalog();
         let mut bp = VesselBlueprint::new("ReentryCapsule");
-        let pod = bp.add_root("command_pod", 0);
+        let pod = bp.add_root("cm_1a", 0);
         bp.attach_child(
             pod,
-            "parachute_mk1",
+            "rec_220",
             AttachKind::StackTop,
             DVec2::new(0.0, 0.77),
             0.0,
@@ -2371,7 +2374,7 @@ mod tests {
         );
         bp.attach_child(
             pod,
-            "heat_shield",
+            "tps_125",
             AttachKind::StackBottom,
             DVec2::new(0.0, -0.72),
             0.0,
@@ -2414,10 +2417,10 @@ mod tests {
     fn unshielded_tank_overheats_on_steep_reentry() {
         let cat = default_part_catalog();
         let mut bp = VesselBlueprint::new("Unshielded");
-        let pod = bp.add_root("command_pod", 0);
+        let pod = bp.add_root("cm_1a", 0);
         bp.attach_child(
             pod,
-            "tank_small",
+            "rpx_1200",
             AttachKind::StackBottom,
             DVec2::new(0.0, -1.5),
             0.0,
@@ -2452,10 +2455,10 @@ mod tests {
     fn rcs_translation_accelerates_probe_in_vacuum() {
         let cat = default_part_catalog();
         let mut bp = VesselBlueprint::new("RcsTest");
-        let pod = bp.add_root("probe_core", 0);
+        let pod = bp.add_root("iu_125", 0);
         let tank = bp.attach_child(
             pod,
-            "tank_small",
+            "rpx_1200",
             AttachKind::StackBottom,
             DVec2::new(0.0, -1.11),
             0.0,
@@ -2463,7 +2466,7 @@ mod tests {
         );
         bp.attach_child(
             tank,
-            "rcs_block",
+            "rcs_4x250",
             AttachKind::RadialLeft,
             DVec2::new(-0.805, -1.11),
             0.0,
@@ -2493,10 +2496,10 @@ mod tests {
     fn sacrificial_landing_leg_absorbs_impact_without_destroying_pod() {
         let cat = default_part_catalog();
         let mut bp = VesselBlueprint::new("Lander");
-        let pod = bp.add_root("command_pod", 0);
+        let pod = bp.add_root("cm_1a", 0);
         let tank = bp.attach_child(
             pod,
-            "tank_small",
+            "rpx_1200",
             AttachKind::StackBottom,
             DVec2::new(0.0, -1.5),
             0.0,
@@ -2504,7 +2507,7 @@ mod tests {
         );
         bp.attach_child(
             tank,
-            "engine_orbital",
+            "h_28v",
             AttachKind::StackBottom,
             DVec2::new(0.0, -2.925),
             0.0,
@@ -2514,7 +2517,7 @@ mod tests {
         let planet = CelestialBody::kepler_prime();
         let mut vessel = Vessel::from_blueprint(1, &bp, &cat).expect("valid lander");
         vessel.pos = DVec2::new(0.0, planet.radius_m + 3.4);
-        vessel.vel = DVec2::new(0.0, -11.5); // Exceeds engine (10 m/s) but below pod (16 m/s)
+        vessel.vel = DVec2::new(0.0, -11.5); // Exceeds engine (10 m/s) but below pod (15 m/s)
 
         let mut world = SimWorld::new();
         world.bodies.push(planet);
@@ -2537,10 +2540,10 @@ mod tests {
     fn heat_does_not_increase_without_atmospheric_density() {
         let cat = default_part_catalog();
         let mut bp = VesselBlueprint::new("VacuumProbe");
-        let pod = bp.add_root("command_pod", 0);
+        let pod = bp.add_root("cm_1a", 0);
         bp.attach_child(
             pod,
-            "heat_shield",
+            "tps_125",
             AttachKind::StackBottom,
             DVec2::new(0.0, -0.72),
             0.0,
@@ -2572,7 +2575,7 @@ mod tests {
     fn heat_does_not_increase_during_atmospheric_ascent() {
         let cat = default_part_catalog();
         let mut bp = VesselBlueprint::new("AscentProbe");
-        bp.add_root("probe_core", 0);
+        bp.add_root("iu_125", 0);
 
         let planet = CelestialBody::kepler_prime();
         let mut vessel = Vessel::from_blueprint(1, &bp, &cat).expect("valid ascent probe");
@@ -2648,7 +2651,7 @@ mod tests {
     fn part_effective_area_matches_orientation() {
         let cat = default_part_catalog();
         let mut bp = VesselBlueprint::new("AreaProbe");
-        bp.add_root("tank_large", 0);
+        bp.add_root("rpx_3600", 0);
         let vessel = Vessel::from_blueprint(1, &bp, &cat).expect("valid tank");
         let part = &vessel.parts[0];
         let size = part.spec.shape.bounding_size();
@@ -2725,8 +2728,8 @@ mod tests {
         world.active_vessel_id = Some(1);
 
         let mut crashed = false;
-        for _ in 0..600 {
-            let events = world.step_with_events(1.0 / 60.0, None);
+        for _ in 0..1200 {
+            let events = world.step_with_events(1.0 / 120.0, None);
             if events
                 .iter()
                 .any(|e| matches!(e, SimStepEvent::VesselCrashed { .. }))
@@ -2757,7 +2760,7 @@ mod tests {
     fn vessel_vessel_collision_exchanges_momentum() {
         let cat = default_part_catalog();
         let mut bp = VesselBlueprint::new("Probe");
-        bp.add_root("command_pod", 0);
+        bp.add_root("cm_1a", 0);
         let planet = CelestialBody::kepler_prime();
         let r = planet.radius_m;
         let mut a = Vessel::from_blueprint(1, &bp, &cat).expect("a");
@@ -2801,7 +2804,7 @@ mod tests {
             world.step(1.0 / 120.0);
             if let Some(v) = world.active_vessel() {
                 for p in &v.parts {
-                    if p.spec.id == "decoupler_stack" {
+                    if p.spec.id == "sep_125" {
                         peak_decoupler_temp_k = peak_decoupler_temp_k.max(p.temperature_k);
                     }
                 }

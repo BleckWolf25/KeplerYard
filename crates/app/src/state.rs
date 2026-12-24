@@ -192,77 +192,77 @@ impl Default for LivePartCatalog {
         let mut visuals = std::collections::HashMap::new();
         for spec in sim_catalog.iter() {
             let style = match spec.id.as_str() {
-                "command_pod" => PartVisualStyle {
+                "cm_1a" => PartVisualStyle {
                     base_color: [0.20, 0.24, 0.30, 1.0],
                     accent_color: [0.16, 0.85, 1.00, 1.0],
                     emissive_strength: 1.8,
                 },
-                "probe_core" => PartVisualStyle {
+                "iu_125" => PartVisualStyle {
                     base_color: [0.24, 0.27, 0.34, 1.0],
                     accent_color: [0.98, 0.78, 0.24, 1.0],
                     emissive_strength: 2.1,
                 },
-                "parachute_mk1" => PartVisualStyle {
+                "rec_220" => PartVisualStyle {
                     base_color: [0.78, 0.34, 0.22, 1.0],
                     accent_color: [1.00, 0.86, 0.52, 1.0],
                     emissive_strength: 1.5,
                 },
-                "heat_shield" => PartVisualStyle {
+                "tps_125" => PartVisualStyle {
                     base_color: [0.26, 0.19, 0.16, 1.0],
                     accent_color: [1.00, 0.52, 0.18, 1.0],
                     emissive_strength: 1.6,
                 },
-                "nosecone" => PartVisualStyle {
+                "nc_125" => PartVisualStyle {
                     base_color: [0.82, 0.84, 0.89, 1.0],
                     accent_color: [0.96, 0.44, 0.16, 1.0],
                     emissive_strength: 1.4,
                 },
-                "tank_small" => PartVisualStyle {
+                "rpx_1200" => PartVisualStyle {
                     base_color: [0.76, 0.80, 0.86, 1.0],
                     accent_color: [0.22, 0.72, 0.98, 1.0],
                     emissive_strength: 1.3,
                 },
-                "tank_large" => PartVisualStyle {
+                "rpx_3600" => PartVisualStyle {
                     base_color: [0.84, 0.86, 0.90, 1.0],
                     accent_color: [0.98, 0.56, 0.14, 1.0],
                     emissive_strength: 1.4,
                 },
-                "tank_heavy" => PartVisualStyle {
+                "rpx_8200" => PartVisualStyle {
                     base_color: [0.88, 0.89, 0.93, 1.0],
                     accent_color: [1.00, 0.42, 0.12, 1.0],
                     emissive_strength: 1.4,
                 },
-                "engine_booster" => PartVisualStyle {
+                "k_110s" => PartVisualStyle {
                     base_color: [0.22, 0.24, 0.29, 1.0],
                     accent_color: [1.00, 0.48, 0.12, 1.0],
                     emissive_strength: 2.2,
                 },
-                "engine_heavy" => PartVisualStyle {
+                "sc_240s" => PartVisualStyle {
                     base_color: [0.19, 0.22, 0.27, 1.0],
                     accent_color: [1.00, 0.34, 0.10, 1.0],
                     emissive_strength: 2.4,
                 },
-                "engine_orbital" => PartVisualStyle {
+                "h_28v" => PartVisualStyle {
                     base_color: [0.28, 0.31, 0.37, 1.0],
                     accent_color: [0.30, 0.88, 1.00, 1.0],
                     emissive_strength: 2.0,
                 },
-                "srb_radial" => PartVisualStyle {
+                "srm_135" => PartVisualStyle {
                     base_color: [0.86, 0.87, 0.90, 1.0],
                     accent_color: [1.00, 0.36, 0.12, 1.0],
                     emissive_strength: 1.7,
                 },
-                "rcs_block" => PartVisualStyle {
+                "rcs_4x250" => PartVisualStyle {
                     base_color: [0.72, 0.76, 0.82, 1.0],
                     accent_color: [0.36, 0.94, 1.00, 1.0],
                     emissive_strength: 1.8,
                 },
-                "decoupler_stack" | "decoupler_radial" => PartVisualStyle {
+                "sep_125" | "bsm_38" => PartVisualStyle {
                     base_color: [0.36, 0.39, 0.44, 1.0],
                     accent_color: [1.00, 0.80, 0.18, 1.0],
                     emissive_strength: 1.7,
                 },
-                "landing_leg" => PartVisualStyle {
+                "lg_125" => PartVisualStyle {
                     base_color: [0.34, 0.37, 0.42, 1.0],
                     accent_color: [0.95, 0.68, 0.20, 1.0],
                     emissive_strength: 1.5,
@@ -286,7 +286,7 @@ impl Default for ActiveBlueprint {
         Self {
             blueprint,
             selected_part_id,
-            active_palette_spec: String::from("tank_small"),
+            active_palette_spec: String::from("rpx_1200"),
             dirty: true,
         }
     }

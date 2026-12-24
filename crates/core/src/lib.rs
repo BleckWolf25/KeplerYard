@@ -1,6 +1,6 @@
 //! @file lib.rs
 //!
-//! @version 1.5.0
+//! @version 1.6.0
 //! @author BleckWolf25
 //! @license MIT
 //!
@@ -13,7 +13,7 @@
 //! trajectory prediction, and bit-exact binary save/load codecs with zero external dependencies.
 //!
 //! @since 21/11/2026
-//! @updated 22/11/2026
+//! @updated 24/12/2026
 // The project header uses bare author metadata rather than doc-markdown code formatting.
 #![allow(clippy::doc_markdown)]
 // ---------- DECLARATIONS / IMPLEMENTATION
@@ -38,8 +38,9 @@ pub use math::{DVec2, G0, GRAV_CONSTANT, SplitMix64, normalize_angle, rotate_vec
 pub use parts::{
     AttachKind, BlueprintAnalysis, DecouplerSpec, EngineSpec, FinSpec, HeatShieldSpec,
     LandingLegSpec, NoseConeSpec, ParachuteSpec, PartCatalog, PartCategory, PartKind, PartShape,
-    PartSpec, PlacedPart, PodSpec, RcsSpec, SrbSpec, StageSummary, TankSpec, VesselBlueprint,
-    analyze_blueprint, default_part_catalog, lunar_capable_blueprint, starter_two_stage_blueprint,
+    PartSpec, PlacedPart, PodSpec, Propellant, RcsSpec, SrbSpec, StageSummary, TankSpec,
+    VesselBlueprint, analyze_blueprint, default_part_catalog, lunar_capable_blueprint,
+    starter_two_stage_blueprint,
 };
 pub use save::{
     SaveError, load_blueprint_bytes, load_world_bytes, save_blueprint_bytes, save_world_bytes,

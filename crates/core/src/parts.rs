@@ -1,6 +1,6 @@
 //! @file parts.rs
 //!
-//! @version 1.4.0
+//! @version 1.5.0
 //! @author BleckWolf25
 //! @license MIT
 //!
@@ -8,12 +8,13 @@
 //!
 //! @description
 //! Defines part categories, procedural shapes (`RoundedRect`, `Cone`, `Nozzle`, `Fin`, `Dome`,
-//! `LandingStrut`, `Booster`), thermal tolerances, SRBs, RCS, landing struts, nosecones,
-//! probe cores, tree-structured blueprints with rotation/mirroring/reparenting helpers, Center
-//! of Pressure, and pre-flight engineering validation checks.
+//! `LandingStrut`, `Booster`), mounting diameters, propellant chemistry, power and comms budgets,
+//! throttle and deploy envelopes, thermal and impact failure limits, SRBs, RCS, landing struts,
+//! nosecones, probe cores, tree-structured blueprints with rotation/mirroring/reparenting helpers,
+//! Center of Pressure, and pre-flight engineering validation checks.
 //!
 //! @since 21/11/2026
-//! @updated 22/11/2026
+//! @updated 24/12/2026
 // The project header uses bare author metadata rather than doc-markdown code formatting.
 #![allow(clippy::doc_markdown)]
 
@@ -79,10 +80,44 @@ pub enum PartShape {
     },
 }
 
+/// Propellant chemistry stored by tanks, engines, and thrusters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Propellant {
+    LoxRp1,
+    LoxCh4,
+    LoxLh2,
+    MmhNto,
+    Hydrazine,
+    ColdGas,
+    Apcp,
+    #[default]
+    None,
+}
+
+impl Propellant {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::LoxRp1 => "LOX/RP-1",
+            Self::LoxCh4 => "LOX/CH4",
+            Self::LoxLh2 => "LOX/LH2",
+            Self::MmhNto => "MMH/NTO",
+            Self::Hydrazine => "N2H4",
+            Self::ColdGas => "Cold gas",
+            Self::Apcp => "APCP",
+            Self::None => "-",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PodSpec {
     pub reaction_torque_nm: f64,
+    pub wheel_saturation_nms: f64,
     pub crewed: bool,
+    pub power_draw_w: f64,
+    pub battery_wh: f64,
+    pub comms_range_km: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,6 +133,8 @@ pub struct EngineSpec {
     pub sea_level_thrust_n: Option<f64>,
     pub sea_level_isp_s: Option<f64>,
     pub vacuum_isp_s: Option<f64>,
+    pub min_throttle: f64,
+    pub restarts: u32,
 }
 
 impl EngineSpec {
@@ -147,6 +184,8 @@ pub struct SrbSpec {
     pub max_thrust_n: f64,
     pub isp_s: f64,
     pub fuel_capacity_kg: f64,
+    pub vacuum_isp_s: f64,
+    pub throttleable: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -158,33 +197,42 @@ pub struct DecouplerSpec {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FinSpec {
     pub lift_area_m2: f64,
+    pub actuated: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RcsSpec {
     pub thrust_n: f64,
     pub isp_s: f64,
+    pub nozzle_count: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ParachuteSpec {
     pub deployed_drag_area_m2: f64,
+    pub max_deploy_mach: f64,
+    pub max_deploy_q_pa: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HeatShieldSpec {
     pub ablator_kg: f64,
     pub wake_shield_factor: f64,
+    pub ablation_onset_k: f64,
+    pub max_heat_flux_mw_m2: f64,
+    pub max_heat_load_mj_m2: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LandingLegSpec {
     pub impact_tolerance_m_s: f64,
+    pub crush_core_limit_m_s: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NoseConeSpec {
     pub drag_reduction: f64,
+    pub fineness_ratio: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -210,6 +258,8 @@ pub struct PartSpec {
     pub dry_mass_kg: f64,
     pub shape: PartShape,
     pub kind: PartKind,
+    pub diameter_m: f64,
+    pub propellant: Propellant,
     pub stack_top: bool,
     pub stack_bottom: bool,
     pub radial_attach: bool,
@@ -646,92 +696,113 @@ impl VesselBlueprint {
 pub fn default_part_catalog() -> PartCatalog {
     let mut cat = PartCatalog::new();
     cat.insert(PartSpec {
-        id: String::from("command_pod"),
-        display_name: String::from("Mk-1 Command Pod"),
+        id: String::from("cm_1a"),
+        display_name: String::from("CM-1A Crew Capsule"),
         category: PartCategory::Command,
-        dry_mass_kg: 600.0,
+        dry_mass_kg: 950.0,
         shape: PartShape::Cone {
             bottom_width: 1.25,
             top_width: 0.55,
             height: 1.20,
         },
         kind: PartKind::CommandPod(PodSpec {
-            reaction_torque_nm: 4_500.0,
+            reaction_torque_nm: 5.0,
+            wheel_saturation_nms: 12.0,
             crewed: true,
+            power_draw_w: 120.0,
+            battery_wh: 1_200.0,
+            comms_range_km: 2_500.0,
         }),
+        diameter_m: 1.25,
+        propellant: Propellant::None,
         stack_top: true,
         stack_bottom: true,
         radial_attach: false,
         drag_coeff: 0.28,
-        max_impact_m_s: 16.0,
-        max_temp_k: 1_850.0,
+        max_impact_m_s: 15.0,
+        max_temp_k: 1_200.0,
     });
     cat.insert(PartSpec {
-        id: String::from("probe_core"),
-        display_name: String::from("RC-001 Probe Core"),
+        id: String::from("iu_125"),
+        display_name: String::from("IU-125 Avionics Ring"),
         category: PartCategory::Command,
-        dry_mass_kg: 110.0,
+        dry_mass_kg: 70.0,
         shape: PartShape::RoundedRect {
             width: 1.10,
             height: 0.42,
             corner_radius: 0.05,
         },
         kind: PartKind::CommandPod(PodSpec {
-            reaction_torque_nm: 1_400.0,
+            reaction_torque_nm: 1.2,
+            wheel_saturation_nms: 6.0,
             crewed: false,
+            power_draw_w: 45.0,
+            battery_wh: 360.0,
+            comms_range_km: 15_000.0,
         }),
+        diameter_m: 1.10,
+        propellant: Propellant::None,
         stack_top: true,
         stack_bottom: true,
         radial_attach: false,
         drag_coeff: 0.25,
-        max_impact_m_s: 12.0,
-        max_temp_k: 1_500.0,
+        max_impact_m_s: 9.0,
+        max_temp_k: 700.0,
     });
     cat.insert(PartSpec {
-        id: String::from("parachute_mk1"),
-        display_name: String::from("Mk-16 Nose Chute"),
+        id: String::from("rec_220"),
+        display_name: String::from("REC-220 Main Canopy"),
         category: PartCategory::AeroAndThermal,
-        dry_mass_kg: 45.0,
+        dry_mass_kg: 40.0,
         shape: PartShape::Dome {
             width: 0.60,
             height: 0.34,
         },
         kind: PartKind::Parachute(ParachuteSpec {
-            deployed_drag_area_m2: 95.0,
+            deployed_drag_area_m2: 240.0,
+            max_deploy_mach: 0.7,
+            max_deploy_q_pa: 8_000.0,
         }),
+        diameter_m: 0.60,
+        propellant: Propellant::None,
         stack_top: false,
         stack_bottom: true,
         radial_attach: false,
         drag_coeff: 0.22,
-        max_impact_m_s: 16.0,
+        max_impact_m_s: 12.0,
         max_temp_k: 1_650.0,
     });
     cat.insert(PartSpec {
-        id: String::from("heat_shield"),
-        display_name: String::from("HS-125 Heat Shield"),
+        id: String::from("tps_125"),
+        display_name: String::from("TPS-125 Ablative Shield"),
         category: PartCategory::AeroAndThermal,
-        dry_mass_kg: 75.0,
+        dry_mass_kg: 55.0,
         shape: PartShape::RoundedRect {
             width: 1.38,
             height: 0.24,
             corner_radius: 0.06,
         },
         kind: PartKind::HeatShield(HeatShieldSpec {
-            ablator_kg: 120.0,
+            ablator_kg: 115.0,
             wake_shield_factor: 0.04,
+            ablation_onset_k: 1_600.0,
+            max_heat_flux_mw_m2: 18.0,
+            max_heat_load_mj_m2: 350.0,
         }),
+        diameter_m: 1.38,
+        propellant: Propellant::None,
         stack_top: true,
         stack_bottom: true,
         radial_attach: false,
         drag_coeff: 0.85,
         max_impact_m_s: 20.0,
-        max_temp_k: 3_400.0,
+        max_temp_k: 3_000.0,
     });
     cat.insert(PartSpec {
-        id: String::from("nosecone"),
-        display_name: String::from("AC-125 Aero Nosecone"),
+        id: String::from("nc_125"),
+        display_name: String::from("NC-125 Tangent-Ogive Cap"),
         category: PartCategory::AeroAndThermal,
-        dry_mass_kg: 38.0,
+        dry_mass_kg: 40.0,
         shape: PartShape::Cone {
             bottom_width: 1.25,
             top_width: 0.14,
@@ -739,19 +810,22 @@ pub fn default_part_catalog() -> PartCatalog {
         },
         kind: PartKind::NoseCone(NoseConeSpec {
             drag_reduction: 0.45,
+            fineness_ratio: 2.0,
         }),
+        diameter_m: 1.25,
+        propellant: Propellant::None,
         stack_top: false,
         stack_bottom: true,
         radial_attach: false,
         drag_coeff: 0.09,
         max_impact_m_s: 14.0,
-        max_temp_k: 1_750.0,
+        max_temp_k: 950.0,
     });
     cat.insert(PartSpec {
-        id: String::from("tank_small"),
-        display_name: String::from("FL-S1200 LFO Tank"),
+        id: String::from("rpx_1200"),
+        display_name: String::from("RPX-1200 Upper Tank"),
         category: PartCategory::FuelTanks,
-        dry_mass_kg: 150.0,
+        dry_mass_kg: 110.0,
         shape: PartShape::RoundedRect {
             width: 1.25,
             height: 1.80,
@@ -760,6 +834,8 @@ pub fn default_part_catalog() -> PartCatalog {
         kind: PartKind::Tank(TankSpec {
             fuel_capacity_kg: 1_200.0,
         }),
+        diameter_m: 1.25,
+        propellant: Propellant::LoxRp1,
         stack_top: true,
         stack_bottom: true,
         radial_attach: false,
@@ -768,10 +844,10 @@ pub fn default_part_catalog() -> PartCatalog {
         max_temp_k: 1_250.0,
     });
     cat.insert(PartSpec {
-        id: String::from("tank_large"),
-        display_name: String::from("FL-L3600 Core Tank"),
+        id: String::from("rpx_3600"),
+        display_name: String::from("RPX-3600 Core Tank"),
         category: PartCategory::FuelTanks,
-        dry_mass_kg: 400.0,
+        dry_mass_kg: 250.0,
         shape: PartShape::RoundedRect {
             width: 1.65,
             height: 3.40,
@@ -780,6 +856,8 @@ pub fn default_part_catalog() -> PartCatalog {
         kind: PartKind::Tank(TankSpec {
             fuel_capacity_kg: 3_600.0,
         }),
+        diameter_m: 1.65,
+        propellant: Propellant::LoxRp1,
         stack_top: true,
         stack_bottom: true,
         radial_attach: false,
@@ -788,10 +866,10 @@ pub fn default_part_catalog() -> PartCatalog {
         max_temp_k: 1_250.0,
     });
     cat.insert(PartSpec {
-        id: String::from("tank_heavy"),
-        display_name: String::from("FL-H8200 Heavy Tank"),
+        id: String::from("rpx_8200"),
+        display_name: String::from("RPX-8200 Heavy Tank"),
         category: PartCategory::FuelTanks,
-        dry_mass_kg: 820.0,
+        dry_mass_kg: 500.0,
         shape: PartShape::RoundedRect {
             width: 2.20,
             height: 4.40,
@@ -800,6 +878,8 @@ pub fn default_part_catalog() -> PartCatalog {
         kind: PartKind::Tank(TankSpec {
             fuel_capacity_kg: 8_200.0,
         }),
+        diameter_m: 2.20,
+        propellant: Propellant::LoxRp1,
         stack_top: true,
         stack_bottom: true,
         radial_attach: false,
@@ -808,10 +888,10 @@ pub fn default_part_catalog() -> PartCatalog {
         max_temp_k: 1_250.0,
     });
     cat.insert(PartSpec {
-        id: String::from("engine_orbital"),
-        display_name: String::from("LV-28V 'Vesper'"),
+        id: String::from("h_28v"),
+        display_name: String::from("H-28V Upper-Stage Engine"),
         category: PartCategory::Propulsion,
-        dry_mass_kg: 220.0,
+        dry_mass_kg: 85.0,
         shape: PartShape::Nozzle {
             mount_width: 1.15,
             throat_width: 0.48,
@@ -820,12 +900,16 @@ pub fn default_part_catalog() -> PartCatalog {
         },
         kind: PartKind::Engine(EngineSpec {
             max_thrust_n: 28_000.0,
-            isp_s: 340.0,
-            gimbal_range_rad: 0.08,
-            sea_level_thrust_n: None,
-            sea_level_isp_s: None,
-            vacuum_isp_s: None,
+            isp_s: 330.0,
+            gimbal_range_rad: 0.061,
+            sea_level_thrust_n: Some(24_000.0),
+            sea_level_isp_s: Some(220.0),
+            vacuum_isp_s: Some(330.0),
+            min_throttle: 0.30,
+            restarts: 5,
         }),
+        diameter_m: 1.15,
+        propellant: Propellant::MmhNto,
         stack_top: true,
         stack_bottom: true,
         radial_attach: false,
@@ -834,10 +918,10 @@ pub fn default_part_catalog() -> PartCatalog {
         max_temp_k: 1_550.0,
     });
     cat.insert(PartSpec {
-        id: String::from("engine_booster"),
-        display_name: String::from("LV-110 'Titan'"),
+        id: String::from("k_110s"),
+        display_name: String::from("K-110S Gas-Generator Booster"),
         category: PartCategory::Propulsion,
-        dry_mass_kg: 650.0,
+        dry_mass_kg: 180.0,
         shape: PartShape::Nozzle {
             mount_width: 1.55,
             throat_width: 0.68,
@@ -845,13 +929,17 @@ pub fn default_part_catalog() -> PartCatalog {
             height: 1.45,
         },
         kind: PartKind::Engine(EngineSpec {
-            max_thrust_n: 110_000.0,
-            isp_s: 295.0,
-            gimbal_range_rad: 0.06,
-            sea_level_thrust_n: None,
-            sea_level_isp_s: None,
-            vacuum_isp_s: None,
+            max_thrust_n: 122_000.0,
+            isp_s: 310.0,
+            gimbal_range_rad: 0.061,
+            sea_level_thrust_n: Some(110_000.0),
+            sea_level_isp_s: Some(278.0),
+            vacuum_isp_s: Some(310.0),
+            min_throttle: 0.55,
+            restarts: 2,
         }),
+        diameter_m: 1.55,
+        propellant: Propellant::LoxRp1,
         stack_top: true,
         stack_bottom: false,
         radial_attach: false,
@@ -860,10 +948,10 @@ pub fn default_part_catalog() -> PartCatalog {
         max_temp_k: 1_650.0,
     });
     cat.insert(PartSpec {
-        id: String::from("engine_heavy"),
-        display_name: String::from("LV-240 'Kronos'"),
+        id: String::from("sc_240s"),
+        display_name: String::from("SC-240S Staged-Combustion Booster"),
         category: PartCategory::Propulsion,
-        dry_mass_kg: 1_180.0,
+        dry_mass_kg: 380.0,
         shape: PartShape::Nozzle {
             mount_width: 2.05,
             throat_width: 0.92,
@@ -871,13 +959,17 @@ pub fn default_part_catalog() -> PartCatalog {
             height: 1.75,
         },
         kind: PartKind::Engine(EngineSpec {
-            max_thrust_n: 240_000.0,
-            isp_s: 310.0,
-            gimbal_range_rad: 0.07,
-            sea_level_thrust_n: None,
-            sea_level_isp_s: None,
-            vacuum_isp_s: None,
+            max_thrust_n: 265_000.0,
+            isp_s: 335.0,
+            gimbal_range_rad: 0.070,
+            sea_level_thrust_n: Some(240_000.0),
+            sea_level_isp_s: Some(310.0),
+            vacuum_isp_s: Some(335.0),
+            min_throttle: 0.45,
+            restarts: 2,
         }),
+        diameter_m: 2.05,
+        propellant: Propellant::LoxRp1,
         stack_top: true,
         stack_bottom: false,
         radial_attach: false,
@@ -886,10 +978,10 @@ pub fn default_part_catalog() -> PartCatalog {
         max_temp_k: 1_750.0,
     });
     cat.insert(PartSpec {
-        id: String::from("srb_radial"),
-        display_name: String::from("SRB-90 'Hammer' Booster"),
+        id: String::from("srm_135"),
+        display_name: String::from("SRM-135 Solid Strap-On"),
         category: PartCategory::Propulsion,
-        dry_mass_kg: 420.0,
+        dry_mass_kg: 380.0,
         shape: PartShape::Booster {
             width: 0.95,
             height: 3.60,
@@ -899,7 +991,11 @@ pub fn default_part_catalog() -> PartCatalog {
             max_thrust_n: 135_000.0,
             isp_s: 240.0,
             fuel_capacity_kg: 1_950.0,
+            vacuum_isp_s: 272.0,
+            throttleable: false,
         }),
+        diameter_m: 0.95,
+        propellant: Propellant::Apcp,
         stack_top: true,
         stack_bottom: false,
         radial_attach: true,
@@ -908,19 +1004,22 @@ pub fn default_part_catalog() -> PartCatalog {
         max_temp_k: 1_550.0,
     });
     cat.insert(PartSpec {
-        id: String::from("rcs_block"),
-        display_name: String::from("RV-105 RCS Thruster"),
+        id: String::from("rcs_4x250"),
+        display_name: String::from("RCS-4x250 Thruster Quad"),
         category: PartCategory::Propulsion,
-        dry_mass_kg: 35.0,
+        dry_mass_kg: 14.0,
         shape: PartShape::RoundedRect {
             width: 0.36,
             height: 0.46,
             corner_radius: 0.06,
         },
         kind: PartKind::Rcs(RcsSpec {
-            thrust_n: 1_400.0,
-            isp_s: 260.0,
+            thrust_n: 1_000.0,
+            isp_s: 290.0,
+            nozzle_count: 4,
         }),
+        diameter_m: 0.36,
+        propellant: Propellant::MmhNto,
         stack_top: false,
         stack_bottom: false,
         radial_attach: true,
@@ -929,19 +1028,21 @@ pub fn default_part_catalog() -> PartCatalog {
         max_temp_k: 1_500.0,
     });
     cat.insert(PartSpec {
-        id: String::from("decoupler_stack"),
-        display_name: String::from("TR-16 Stack Decoupler"),
+        id: String::from("sep_125"),
+        display_name: String::from("SEP-125 Interstage / Clampband"),
         category: PartCategory::Structural,
-        dry_mass_kg: 80.0,
+        dry_mass_kg: 60.0,
         shape: PartShape::RoundedRect {
             width: 1.35,
             height: 0.36,
             corner_radius: 0.04,
         },
         kind: PartKind::Decoupler(DecouplerSpec {
-            ejection_impulse_ns: 280.0,
+            ejection_impulse_ns: 900.0,
             crossfeed: false,
         }),
+        diameter_m: 1.35,
+        propellant: Propellant::None,
         stack_top: true,
         stack_bottom: true,
         radial_attach: false,
@@ -950,19 +1051,21 @@ pub fn default_part_catalog() -> PartCatalog {
         max_temp_k: 1_350.0,
     });
     cat.insert(PartSpec {
-        id: String::from("decoupler_radial"),
-        display_name: String::from("TT-38 Radial Pylon"),
+        id: String::from("bsm_38"),
+        display_name: String::from("BSM-38 Separation Strut Kit"),
         category: PartCategory::Structural,
-        dry_mass_kg: 45.0,
+        dry_mass_kg: 40.0,
         shape: PartShape::RoundedRect {
             width: 0.32,
             height: 0.90,
             corner_radius: 0.04,
         },
         kind: PartKind::Decoupler(DecouplerSpec {
-            ejection_impulse_ns: 650.0,
+            ejection_impulse_ns: 700.0,
             crossfeed: false,
         }),
+        diameter_m: 0.32,
+        propellant: Propellant::None,
         stack_top: false,
         stack_bottom: false,
         radial_attach: true,
@@ -971,43 +1074,51 @@ pub fn default_part_catalog() -> PartCatalog {
         max_temp_k: 1_350.0,
     });
     cat.insert(PartSpec {
-        id: String::from("landing_leg"),
-        display_name: String::from("LT-2 Landing Strut"),
+        id: String::from("lg_125"),
+        display_name: String::from("LG-125 Telescoping Gear"),
         category: PartCategory::Structural,
-        dry_mass_kg: 55.0,
+        dry_mass_kg: 60.0,
         shape: PartShape::LandingStrut {
             width: 0.65,
             height: 1.45,
             foot_span: 0.95,
         },
         kind: PartKind::LandingLeg(LandingLegSpec {
-            impact_tolerance_m_s: 22.0,
+            impact_tolerance_m_s: 5.0,
+            crush_core_limit_m_s: 10.0,
         }),
+        diameter_m: 0.95,
+        propellant: Propellant::None,
         stack_top: false,
         stack_bottom: false,
         radial_attach: true,
         drag_coeff: 0.20,
-        max_impact_m_s: 22.0,
+        max_impact_m_s: 8.0,
         max_temp_k: 1_650.0,
     });
     cat.insert(PartSpec {
-        id: String::from("fin_basic"),
-        display_name: String::from("AV-R4 Delta Fin"),
+        id: String::from("fin_62"),
+        display_name: String::from("FIN-62 Fixed Stabilizer"),
         category: PartCategory::AeroAndThermal,
-        dry_mass_kg: 25.0,
+        dry_mass_kg: 20.0,
         shape: PartShape::Fin {
             root_chord: 1.15,
             tip_chord: 0.42,
             span: 0.78,
             sweep: 0.55,
         },
-        kind: PartKind::Fin(FinSpec { lift_area_m2: 0.62 }),
+        kind: PartKind::Fin(FinSpec {
+            lift_area_m2: 0.62,
+            actuated: false,
+        }),
+        diameter_m: 0.78,
+        propellant: Propellant::None,
         stack_top: false,
         stack_bottom: false,
         radial_attach: true,
         drag_coeff: 0.14,
         max_impact_m_s: 12.0,
-        max_temp_k: 1_450.0,
+        max_temp_k: 1_100.0,
     });
     cat
 }
@@ -1015,18 +1126,18 @@ pub fn default_part_catalog() -> PartCatalog {
 #[must_use]
 pub fn starter_two_stage_blueprint(catalog: &PartCatalog) -> VesselBlueprint {
     let mut bp = VesselBlueprint::new("Kepler-I Orbital");
-    let pod_id = bp.add_root("command_pod", 1);
+    let pod_id = bp.add_root("cm_1a", 1);
 
     let pod_bottom = catalog
-        .get("command_pod")
+        .get("cm_1a")
         .map_or(-0.6, |s| s.shape.bottom_offset().y);
     let small_tank_height = catalog
-        .get("tank_small")
+        .get("rpx_1200")
         .map_or(1.8, |s| s.shape.bounding_size().y);
     let small_tank_y = pod_bottom - 0.5 * small_tank_height;
     let small_tank_id = bp.attach_child(
         pod_id,
-        "tank_small",
+        "rpx_1200",
         AttachKind::StackBottom,
         DVec2::new(0.0, small_tank_y),
         0.0,
@@ -1034,12 +1145,12 @@ pub fn starter_two_stage_blueprint(catalog: &PartCatalog) -> VesselBlueprint {
     );
 
     let orbital_engine_height = catalog
-        .get("engine_orbital")
+        .get("h_28v")
         .map_or(1.05, |s| s.shape.bounding_size().y);
     let orbital_engine_y = small_tank_y - 0.5 * small_tank_height - 0.5 * orbital_engine_height;
     let orbital_engine_id = bp.attach_child(
         small_tank_id,
-        "engine_orbital",
+        "h_28v",
         AttachKind::StackBottom,
         DVec2::new(0.0, orbital_engine_y),
         0.0,
@@ -1047,13 +1158,13 @@ pub fn starter_two_stage_blueprint(catalog: &PartCatalog) -> VesselBlueprint {
     );
 
     let stack_decoupler_height = catalog
-        .get("decoupler_stack")
+        .get("sep_125")
         .map_or(0.36, |s| s.shape.bounding_size().y);
     let stack_decoupler_y =
         orbital_engine_y - 0.5 * orbital_engine_height - 0.5 * stack_decoupler_height;
     let stack_decoupler_id = bp.attach_child(
         orbital_engine_id,
-        "decoupler_stack",
+        "sep_125",
         AttachKind::StackBottom,
         DVec2::new(0.0, stack_decoupler_y),
         0.0,
@@ -1061,15 +1172,15 @@ pub fn starter_two_stage_blueprint(catalog: &PartCatalog) -> VesselBlueprint {
     );
 
     let large_tank_height = catalog
-        .get("tank_large")
+        .get("rpx_3600")
         .map_or(3.4, |s| s.shape.bounding_size().y);
     let large_tank_width = catalog
-        .get("tank_large")
+        .get("rpx_3600")
         .map_or(1.65, |s| s.shape.bounding_size().x);
     let large_tank_y = stack_decoupler_y - 0.5 * stack_decoupler_height - 0.5 * large_tank_height;
     let large_tank_id = bp.attach_child(
         stack_decoupler_id,
-        "tank_large",
+        "rpx_3600",
         AttachKind::StackBottom,
         DVec2::new(0.0, large_tank_y),
         0.0,
@@ -1077,12 +1188,12 @@ pub fn starter_two_stage_blueprint(catalog: &PartCatalog) -> VesselBlueprint {
     );
 
     let fin_span = catalog
-        .get("fin_basic")
+        .get("fin_62")
         .map_or(0.78, |s| s.shape.bounding_size().x);
     let fin_y = large_tank_y - 0.30 * large_tank_height;
     bp.attach_child(
         large_tank_id,
-        "fin_basic",
+        "fin_62",
         AttachKind::RadialLeft,
         DVec2::new(-0.5 * large_tank_width - 0.5 * fin_span, fin_y),
         0.0,
@@ -1090,7 +1201,7 @@ pub fn starter_two_stage_blueprint(catalog: &PartCatalog) -> VesselBlueprint {
     );
     bp.attach_child(
         large_tank_id,
-        "fin_basic",
+        "fin_62",
         AttachKind::RadialRight,
         DVec2::new(0.5 * large_tank_width + 0.5 * fin_span, fin_y),
         0.0,
@@ -1098,12 +1209,12 @@ pub fn starter_two_stage_blueprint(catalog: &PartCatalog) -> VesselBlueprint {
     );
 
     let booster_engine_height = catalog
-        .get("engine_booster")
+        .get("k_110s")
         .map_or(1.45, |s| s.shape.bounding_size().y);
     let booster_engine_y = large_tank_y - 0.5 * large_tank_height - 0.5 * booster_engine_height;
     bp.attach_child(
         large_tank_id,
-        "engine_booster",
+        "k_110s",
         AttachKind::StackBottom,
         DVec2::new(0.0, booster_engine_y),
         0.0,
@@ -1117,7 +1228,7 @@ pub fn starter_two_stage_blueprint(catalog: &PartCatalog) -> VesselBlueprint {
 #[allow(clippy::too_many_lines)]
 pub fn lunar_capable_blueprint(catalog: &PartCatalog) -> VesselBlueprint {
     let mut bp = VesselBlueprint::new("Moon Explorer III");
-    let pod_id = bp.add_root("command_pod", 3);
+    let pod_id = bp.add_root("cm_1a", 3);
 
     let size_of = |id: &str, fallback: DVec2| -> DVec2 {
         catalog
@@ -1125,55 +1236,55 @@ pub fn lunar_capable_blueprint(catalog: &PartCatalog) -> VesselBlueprint {
             .map_or(fallback, |s| s.shape.bounding_size())
     };
 
-    let pod_sz = size_of("command_pod", DVec2::new(1.25, 1.20));
-    let chute_sz = size_of("parachute_mk1", DVec2::new(0.60, 0.34));
+    let pod_sz = size_of("cm_1a", DVec2::new(1.25, 1.20));
+    let chute_sz = size_of("rec_220", DVec2::new(0.60, 0.34));
     bp.attach_child(
         pod_id,
-        "parachute_mk1",
+        "rec_220",
         AttachKind::StackTop,
         DVec2::new(0.0, 0.5 * pod_sz.y + 0.5 * chute_sz.y),
         0.0,
         3,
     );
 
-    let shield_sz = size_of("heat_shield", DVec2::new(1.38, 0.24));
+    let shield_sz = size_of("tps_125", DVec2::new(1.38, 0.24));
     let shield_y = -0.5 * pod_sz.y - 0.5 * shield_sz.y;
     let shield_id = bp.attach_child(
         pod_id,
-        "heat_shield",
+        "tps_125",
         AttachKind::StackBottom,
         DVec2::new(0.0, shield_y),
         0.0,
         2,
     );
 
-    let dec_sz = size_of("decoupler_stack", DVec2::new(1.35, 0.36));
+    let dec_sz = size_of("sep_125", DVec2::new(1.35, 0.36));
     let dec_top_y = shield_y - 0.5 * shield_sz.y - 0.5 * dec_sz.y;
     let dec_top_id = bp.attach_child(
         shield_id,
-        "decoupler_stack",
+        "sep_125",
         AttachKind::StackBottom,
         DVec2::new(0.0, dec_top_y),
         0.0,
         2,
     );
 
-    let small_tank_size = size_of("tank_small", DVec2::new(1.25, 1.80));
+    let small_tank_size = size_of("rpx_1200", DVec2::new(1.25, 1.80));
     let small_tank_y = dec_top_y - 0.5 * dec_sz.y - 0.5 * small_tank_size.y;
     let small_tank_id = bp.attach_child(
         dec_top_id,
-        "tank_small",
+        "rpx_1200",
         AttachKind::StackBottom,
         DVec2::new(0.0, small_tank_y),
         0.0,
         1,
     );
 
-    let eo_sz = size_of("engine_orbital", DVec2::new(1.15, 1.05));
+    let eo_sz = size_of("h_28v", DVec2::new(1.15, 1.05));
     let orbital_engine_y = small_tank_y - 0.5 * small_tank_size.y - 0.5 * eo_sz.y;
     let orbital_engine_id = bp.attach_child(
         small_tank_id,
-        "engine_orbital",
+        "h_28v",
         AttachKind::StackBottom,
         DVec2::new(0.0, orbital_engine_y),
         0.0,
@@ -1183,40 +1294,40 @@ pub fn lunar_capable_blueprint(catalog: &PartCatalog) -> VesselBlueprint {
     let dec_mid_y = orbital_engine_y - 0.5 * eo_sz.y - 0.5 * dec_sz.y;
     let dec_mid_id = bp.attach_child(
         orbital_engine_id,
-        "decoupler_stack",
+        "sep_125",
         AttachKind::StackBottom,
         DVec2::new(0.0, dec_mid_y),
         0.0,
         1,
     );
 
-    let heavy_tank_size = size_of("tank_heavy", DVec2::new(2.20, 4.40));
+    let heavy_tank_size = size_of("rpx_8200", DVec2::new(2.20, 4.40));
     let heavy_tank_y = dec_mid_y - 0.5 * dec_sz.y - 0.5 * heavy_tank_size.y;
     let heavy_tank_id = bp.attach_child(
         dec_mid_id,
-        "tank_heavy",
+        "rpx_8200",
         AttachKind::StackBottom,
         DVec2::new(0.0, heavy_tank_y),
         0.0,
         0,
     );
 
-    let heavy_engine_size = size_of("engine_heavy", DVec2::new(2.05, 1.75));
+    let heavy_engine_size = size_of("sc_240s", DVec2::new(2.05, 1.75));
     let heavy_engine_y = heavy_tank_y - 0.5 * heavy_tank_size.y - 0.5 * heavy_engine_size.y;
     bp.attach_child(
         heavy_tank_id,
-        "engine_heavy",
+        "sc_240s",
         AttachKind::StackBottom,
         DVec2::new(0.0, heavy_engine_y),
         0.0,
         0,
     );
 
-    let fin_sz = size_of("fin_basic", DVec2::new(0.78, 1.15));
+    let fin_sz = size_of("fin_62", DVec2::new(0.78, 1.15));
     let fin_y = heavy_tank_y - 0.34 * heavy_tank_size.y;
     bp.attach_child(
         heavy_tank_id,
-        "fin_basic",
+        "fin_62",
         AttachKind::RadialLeft,
         DVec2::new(-0.5 * heavy_tank_size.x - 0.5 * fin_sz.x, fin_y),
         0.0,
@@ -1224,7 +1335,7 @@ pub fn lunar_capable_blueprint(catalog: &PartCatalog) -> VesselBlueprint {
     );
     bp.attach_child(
         heavy_tank_id,
-        "fin_basic",
+        "fin_62",
         AttachKind::RadialRight,
         DVec2::new(0.5 * heavy_tank_size.x + 0.5 * fin_sz.x, fin_y),
         0.0,
@@ -1665,10 +1776,10 @@ mod tests {
     fn off_axis_engine_triggers_tip_over_torque_warning() {
         let cat = default_part_catalog();
         let mut bp = VesselBlueprint::new("Asymmetric");
-        let pod = bp.add_root("command_pod", 0);
+        let pod = bp.add_root("cm_1a", 0);
         bp.attach_child(
             pod,
-            "engine_orbital",
+            "h_28v",
             AttachKind::RadialRight,
             DVec2::new(1.2, -0.5),
             0.0,
@@ -1683,10 +1794,10 @@ mod tests {
     fn crossfeed_enabled_radial_decoupler_shares_fuel() {
         let cat = default_part_catalog();
         let mut bp = VesselBlueprint::new("Asparagus");
-        let pod = bp.add_root("probe_core", 0);
+        let pod = bp.add_root("iu_125", 0);
         let core_tank = bp.attach_child(
             pod,
-            "tank_small",
+            "rpx_1200",
             AttachKind::StackBottom,
             DVec2::new(0.0, -1.11),
             0.0,
@@ -1694,7 +1805,7 @@ mod tests {
         );
         bp.attach_child(
             core_tank,
-            "engine_orbital",
+            "h_28v",
             AttachKind::StackBottom,
             DVec2::new(0.0, -2.53),
             0.0,
@@ -1702,7 +1813,7 @@ mod tests {
         );
         let pylon = bp.attach_child(
             core_tank,
-            "decoupler_radial",
+            "bsm_38",
             AttachKind::RadialLeft,
             DVec2::new(-0.785, -1.11),
             0.0,
@@ -1711,7 +1822,7 @@ mod tests {
         bp.set_part_crossfeed(pylon, true);
         bp.attach_child(
             pylon,
-            "tank_small",
+            "rpx_1200",
             AttachKind::RadialLeft,
             DVec2::new(-1.57, -1.11),
             0.0,
@@ -1730,6 +1841,8 @@ mod tests {
             sea_level_thrust_n: Some(80_000.0),
             sea_level_isp_s: Some(260.0),
             vacuum_isp_s: Some(300.0),
+            min_throttle: 0.4,
+            restarts: 2,
         };
         assert!((engine.thrust_at_pressure_n(101_325.0) - 80_000.0).abs() < 1.0e-9);
         assert!((engine.thrust_at_pressure_n(0.0) - 100_000.0).abs() < 1.0e-9);

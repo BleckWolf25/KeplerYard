@@ -1203,7 +1203,7 @@ fn set_active_preset(
         VehiclePreset::MoonExplorer => lunar_capable_blueprint(&catalog.sim_catalog),
     };
     active.selected_part_id = active.blueprint.parts.first().map(|part| part.instance_id);
-    active.active_palette_spec = String::from("tank_small");
+    active.active_palette_spec = String::from("rpx_1200");
     active.dirty = true;
 }
 

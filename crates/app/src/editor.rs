@@ -1,6 +1,6 @@
 //! @file editor.rs
 //!
-//! @version 2.1.1
+//! @version 2.1.2
 //! @author BleckWolf25
 //! @license MIT
 //!
@@ -16,7 +16,7 @@
 //! remain for mastery.
 //!
 //! @since 21/11/2026
-//! @updated 22/11/2026
+//! @updated 24/12/2026
 // The project header uses bare author metadata rather than doc-markdown code formatting.
 #![allow(clippy::doc_markdown)]
 
@@ -490,32 +490,47 @@ fn label_text(text: impl Into<String>, size: f32, color: Color) -> impl Bundle {
 /// Human-readable stat sheet for a part (used by tooltips and the brush card).
 fn part_summary(spec: &PartSpec) -> String {
     let mut s = format!(
-        "{}\nMass {:.0} kg (dry {:.0} kg)",
+        "{}\nMass {:.0} kg (dry {:.0} kg)\nMount {:.2} m | Propellant {}",
         spec.display_name,
         spec.full_mass_kg(),
-        spec.dry_mass_kg
+        spec.dry_mass_kg,
+        spec.diameter_m,
+        spec.propellant.label()
     );
     let _ = match spec.kind {
         PartKind::CommandPod(p) => write!(
             s,
-            "\n{} command pod, torque {:.0} N*m",
+            "\n{} command pod, torque {:.1} N*m | {:.0} W | {:.0} Wh | {:.0} km",
             if p.crewed { "Crewed" } else { "Probe" },
-            p.reaction_torque_nm
+            p.reaction_torque_nm,
+            p.power_draw_w,
+            p.battery_wh,
+            p.comms_range_km
         ),
         PartKind::Tank(t) => write!(s, "\nPropellant {:.0} kg", t.fuel_capacity_kg),
         PartKind::Engine(e) => write!(
             s,
-            "\nThrust {:.0} kN | Isp {:.0} s | gimbal {:.1} deg",
+            "\nThrust {:.0} kN SL / {:.0} kN vac | Isp {:.0}/{:.0} s | gimbal {:.1} deg | min {:.0}% | {} restarts",
+            e.sea_level_thrust_n() / 1000.0,
             e.max_thrust_n / 1000.0,
-            e.isp_s,
-            e.gimbal_range_rad.to_degrees()
+            e.sea_level_isp_s(),
+            e.vacuum_isp_s(),
+            e.gimbal_range_rad.to_degrees(),
+            e.min_throttle * 100.0,
+            e.restarts
         ),
         PartKind::SolidBooster(b) => write!(
             s,
-            "\nSolid motor {:.0} kN | Isp {:.0} s | grain {:.0} kg",
+            "\nSolid motor {:.0} kN | Isp {:.0}/{:.0} s SL/vac | grain {:.0} kg | {}",
             b.max_thrust_n / 1000.0,
             b.isp_s,
-            b.fuel_capacity_kg
+            b.vacuum_isp_s,
+            b.fuel_capacity_kg,
+            if b.throttleable {
+                "throttleable"
+            } else {
+                "single burn"
+            }
         ),
         PartKind::Decoupler(d) => write!(
             s,
@@ -523,16 +538,40 @@ fn part_summary(spec: &PartSpec) -> String {
             d.ejection_impulse_ns,
             if d.crossfeed { " | crossfeed" } else { "" }
         ),
-        PartKind::Fin(f) => write!(s, "\nStabilising fin, lift area {:.2} m2", f.lift_area_m2),
-        PartKind::Rcs(r) => write!(s, "\nRCS {:.0} N | Isp {:.0} s", r.thrust_n, r.isp_s),
-        PartKind::Parachute(p) => {
-            write!(s, "\nDeployed drag area {:.0} m2", p.deployed_drag_area_m2)
-        }
-        PartKind::HeatShield(h) => write!(s, "\nAblator {:.0} kg", h.ablator_kg),
-        PartKind::LandingLeg(l) => {
-            write!(s, "\nSurvives {:.1} m/s touchdown", l.impact_tolerance_m_s)
-        }
-        PartKind::NoseCone(n) => write!(s, "\nDrag reduction {:.0}%", n.drag_reduction * 100.0),
+        PartKind::Fin(f) => write!(
+            s,
+            "\n{} fin, lift area {:.2} m2",
+            if f.actuated { "Actuated" } else { "Fixed" },
+            f.lift_area_m2
+        ),
+        PartKind::Rcs(r) => write!(
+            s,
+            "\nRCS {}x{:.0} N | Isp {:.0} s",
+            r.nozzle_count,
+            r.thrust_n / f64::from(r.nozzle_count.max(1)),
+            r.isp_s
+        ),
+        PartKind::Parachute(p) => write!(
+            s,
+            "\nDrag area {:.0} m2 | max Mach {:.1} | max q {:.0} Pa",
+            p.deployed_drag_area_m2, p.max_deploy_mach, p.max_deploy_q_pa
+        ),
+        PartKind::HeatShield(h) => write!(
+            s,
+            "\nAblator {:.0} kg | onset {:.0} K | flux {:.1} MW/m2 | load {:.0} MJ/m2",
+            h.ablator_kg, h.ablation_onset_k, h.max_heat_flux_mw_m2, h.max_heat_load_mj_m2
+        ),
+        PartKind::LandingLeg(l) => write!(
+            s,
+            "\nTouchdown {:.1} m/s nominal | {:.1} m/s crush core",
+            l.impact_tolerance_m_s, l.crush_core_limit_m_s
+        ),
+        PartKind::NoseCone(n) => write!(
+            s,
+            "\nDrag reduction {:.0}% | fineness {:.1}:1",
+            n.drag_reduction * 100.0,
+            n.fineness_ratio
+        ),
     };
     let mut nodes = Vec::new();
     if spec.stack_top {
@@ -3545,23 +3584,17 @@ mod tests {
     fn out_of_bounds_removal_keeps_in_bounds_descendants() {
         let catalog = LivePartCatalog::default();
         let mut blueprint = VesselBlueprint::new("Bounds test");
-        let root = blueprint.add_root("command_pod", 0);
+        let root = blueprint.add_root("cm_1a", 0);
         let outside = blueprint.attach_child(
             root,
-            "tank_small",
+            "rpx_1200",
             AttachKind::RadialRight,
             DVec2::new(12.0, 0.0),
             0.0,
             0,
         );
-        let inside = blueprint.attach_child(
-            outside,
-            "probe_core",
-            AttachKind::StackTop,
-            DVec2::ZERO,
-            0.0,
-            0,
-        );
+        let inside =
+            blueprint.attach_child(outside, "iu_125", AttachKind::StackTop, DVec2::ZERO, 0.0, 0);
 
         assert_eq!(
             prune_parts_outside_bounds(&mut blueprint, &catalog, 16.0, 16.0),
@@ -3582,7 +3615,7 @@ mod tests {
     fn removing_an_out_of_bounds_root_leaves_analyzable_empty_blueprint() {
         let catalog = LivePartCatalog::default();
         let mut blueprint = VesselBlueprint::new("Empty blueprint test");
-        blueprint.add_root("command_pod", 0);
+        blueprint.add_root("cm_1a", 0);
         for root in &mut blueprint.parts {
             root.local_pos = DVec2::new(12.0, 0.0);
         }
@@ -3600,7 +3633,7 @@ mod tests {
     fn centerline_radial_symmetry_places_a_mirrored_pair() {
         let catalog = LivePartCatalog::default();
         let mut blueprint = VesselBlueprint::new("Symmetry test");
-        let root = blueprint.add_root("command_pod", 0);
+        let root = blueprint.add_root("cm_1a", 0);
         let target = SnapTarget {
             parent_id: root,
             attach_kind: AttachKind::RadialLeft,
@@ -3610,7 +3643,7 @@ mod tests {
         };
 
         let placed =
-            attach_with_optional_symmetry(&mut blueprint, &catalog, &target, "tank_small", true);
+            attach_with_optional_symmetry(&mut blueprint, &catalog, &target, "rpx_1200", true);
 
         let twin_id = blueprint.find_mirror_twin(placed);
         assert!(twin_id.is_some());
@@ -3629,7 +3662,7 @@ mod tests {
     fn stage_changes_keep_symmetric_parts_together_and_compact_order() {
         let catalog = LivePartCatalog::default();
         let mut blueprint = VesselBlueprint::new("Stage test");
-        let root = blueprint.add_root("command_pod", 0);
+        let root = blueprint.add_root("cm_1a", 0);
         let target = SnapTarget {
             parent_id: root,
             attach_kind: AttachKind::RadialLeft,
@@ -3638,7 +3671,7 @@ mod tests {
             stage: 0,
         };
         let placed =
-            attach_with_optional_symmetry(&mut blueprint, &catalog, &target, "tank_small", true);
+            attach_with_optional_symmetry(&mut blueprint, &catalog, &target, "rpx_1200", true);
         let twin = blueprint.find_mirror_twin(placed);
         assert!(twin.is_some());
         for part in &mut blueprint.parts {
