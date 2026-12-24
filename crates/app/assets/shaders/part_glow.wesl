@@ -20,29 +20,6 @@ fn hash12(p: vec2<f32>) -> f32 {
     return fract((p3.x + p3.y) * d);
 }
 
-fn hash3(p: vec3<f32>) -> f32 {
-    return fract(sin(dot(p, vec3<f32>(127.1, 311.7, 74.7))) * 43758.5453);
-}
-
-fn vnoise(p: vec3<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let s = f * f * (3.0 - 2.0 * f);
-    let a = mix(hash3(i), hash3(i + vec3<f32>(1.0, 0.0, 0.0)), s.x);
-    let b = mix(hash3(i + vec3<f32>(0.0, 1.0, 0.0)), hash3(i + vec3<f32>(1.0, 1.0, 0.0)), s.x);
-    let c = mix(hash3(i + vec3<f32>(0.0, 0.0, 1.0)), hash3(i + vec3<f32>(1.0, 0.0, 1.0)), s.x);
-    let d = mix(hash3(i + vec3<f32>(0.0, 1.0, 1.0)), hash3(i + vec3<f32>(1.0, 1.0, 1.0)), s.x);
-    return mix(mix(a, b, s.y), mix(c, d, s.y), s.z);
-}
-
-fn triplanar_panel(p: vec3<f32>, n: vec3<f32>) -> f32 {
-    let nx = vnoise(p.yzx * 12.0);
-    let ny = vnoise(p.xzy * 12.0);
-    let nz = vnoise(p.xyz * 12.0);
-    let w = abs(n);
-    return (nx * w.x + ny * w.y + nz * w.z) / max(w.x + w.y + w.z, 1.0e-5);
-}
-
 // Full 9-band SH9 spherical-harmonic irradiance evaluation (L0 + L1 + L2)
 fn sh_eval(sh: array<vec4<f32>, 9>, n: vec3<f32>) -> vec3<f32> {
     let res = sh[0].rgb
@@ -154,11 +131,21 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let edge_ao = smoothstep(1.0, 0.72, abs(nx));
     let micro = (hash12(floor(uv * vec2<f32>(28.0, 48.0))) - 0.5) * 0.035;
 
-    // Procedural hull-locked panel lines
-    let local_p = vec3<f32>(nx, uv.y * 2.0 - 1.0, nz);
-    let panel_n = triplanar_panel(local_p, local_normal);
-    let panel_line = smoothstep(0.025, 0.0, abs(panel_n - 0.5) - 0.45);
-    var albedo = (u.base_color.rgb + micro) * (0.82 + 0.18 * edge_ao) * mix(1.0, 0.78, panel_line * 0.6);
+    // Hull-locked panel seams: thin circumferential rings and longitudinal sheet joints,
+    // with a slight per-panel tone shift so the skin reads as riveted plates.
+    let ring_d = abs(fract(uv.y * 5.0 + 0.5) - 0.5);
+    let seam_ring = 1.0 - smoothstep(0.012, 0.030, ring_d);
+    let joint_d = abs(fract(abs(nx) * 2.0 + 0.5) - 0.5);
+    let seam_joint = 1.0 - smoothstep(0.015, 0.035, joint_d);
+    let seam = clamp(seam_ring + seam_joint, 0.0, 1.0);
+    let panel_tone = 0.96
+        + 0.08 * hash12(vec2<f32>(floor(uv.y * 5.0), floor((nx * 0.5 + 0.5) * 4.0)));
+    var albedo = (u.base_color.rgb + micro)
+        * (0.82 + 0.18 * edge_ao)
+        * panel_tone
+        * mix(1.0, 0.72, seam);
+    // Brushed-metal streaks running along the cylinder axis.
+    albedo *= 1.0 + (hash12(vec2<f32>(floor(nx * 30.0), 7.1)) - 0.5) * 0.10 * metal;
     var emissive = vec3<f32>(0.0);
 
     // Part-specific aerospace detail (modulates PBR albedo and emissive elements)
@@ -280,7 +267,18 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let f0 = mix(vec3<f32>(0.04), albedo, metal);
     let spec = ggx_specular(normal, view_dir, light_dir, rough) * f0;
     let diff = albedo * (1.0 - metal) / 3.14159265;
-    var rgb = (diff + spec) * sun_lit + amb * albedo + albedo * (cyl_diff * 0.06) + emissive;
+
+    // Fresnel sky reflection: a cool rim sheen that follows the curved hull silhouette.
+    let fresnel = pow(1.0 - clamp(dot(normal, view_dir), 0.0, 1.0), 3.0);
+    let sky_tone = mix(
+        vec3<f32>(0.10, 0.14, 0.22),
+        vec3<f32>(0.45, 0.62, 0.85),
+        0.5 + 0.5 * normal.y,
+    );
+    let sky_refl = sky_tone * fresnel * (0.30 + 0.35 * metal) * (0.30 + 0.35 * nol);
+
+    var rgb = (diff + spec) * sun_lit + amb * albedo + albedo * (cyl_diff * 0.06) + emissive
+        + sky_refl;
 
     // VAB Selection Highlight Pulse (u.flags.y)
     let edge_y = abs(uv.y - 0.5) * 2.0;
@@ -292,7 +290,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Flight Reentry Incandescent Heating (u.sun_color.w = temperature_k, u.thermal.x = heat_ratio)
     let heat = clamp(u.thermal.x, 0.0, 1.0);
     let rim_mask = smoothstep(0.55, 0.98, max(abs(nx), edge_y));
-    rgb += temp_emissive(u.sun_color.w) * (0.45 + 1.4 * rim_mask);
+    // Slow heat shimmer so glowing parts pulse instead of sitting as flat orange.
+    let flicker = 0.90 + 0.10 * sin(u.flags.w * 17.0 + uv.y * 24.0 + u.thermal.z);
+    rgb += temp_emissive(u.sun_color.w) * (0.45 + 1.4 * rim_mask) * flicker;
     if heat > 0.01 {
         let hot_low = vec3<f32>(0.95, 0.16, 0.02);
         let hot_mid = vec3<f32>(1.00, 0.54, 0.08);
@@ -302,7 +302,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             hot_hi,
             smoothstep(0.55, 1.0, heat),
         );
-        rgb += heat_col * heat * (0.35 + 1.6 * rim_mask);
+        rgb += heat_col * heat * (0.35 + 1.6 * rim_mask) * flicker;
     }
 
     return vec4<f32>(rgb, u.base_color.a);

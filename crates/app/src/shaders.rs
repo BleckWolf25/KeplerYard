@@ -1,6 +1,6 @@
 //! @file shaders.rs
 //!
-//! @version 2.1.0
+//! @version 2.2.0
 //! @author `BleckWolf25`
 //! @license MIT
 //!
@@ -8,10 +8,11 @@
 //!
 //! @description
 //! Registers `Material2dPlugin` pipelines backed by hot-reloadable `.wesl` fragment shaders:
-//! `AtmosphereMaterial` (with precomputed 2D Bruneton transmittance LUT & Rayleigh/Mie scattering),
-//! `PlumeMaterial` (pressure-aware), `ReentryMaterial` (wake-occluded & drag-area-coupled),
-//! `PartMaterial` (GGX PBR + 9-band SH9 ambient + panel seams + thermal/debug modes),
-//! `StarfieldMaterial` (HDR star catalog + sun disk), and `TrajectoryMaterial` (dashed/comet arcs).
+//! `AtmosphereMaterial` (2D Bruneton transmittance LUT, curved-terminator scattering, ocean glint,
+//! cloud drift, city lights), `PlumeMaterial` (pressure-aware Mach diamonds), `ReentryMaterial`
+//! (wake-occluded embers), `PartMaterial` (GGX PBR + SH9 ambient + fresnel sheen + hull seams),
+//! `StarfieldMaterial` (HDR star catalog + limb-darkened sun), and `TrajectoryMaterial`
+//! (dashed/comet arcs with tail).
 //!
 //! @since 21/11/2026
 //! @updated 23/12/2026
