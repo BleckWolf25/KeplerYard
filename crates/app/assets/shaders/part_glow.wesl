@@ -150,20 +150,43 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Part-specific aerospace detail (modulates PBR albedo and emissive elements)
     if style == 0 {
-        let cap_mask = step(uv.y, 0.055) + step(0.945, uv.y);
-        albedo = mix(albedo, albedo * 0.52, clamp(cap_mask, 0.0, 1.0));
+        // Dark end caps, weld bands, a cable raceway with clamps, paint bands and a port gauge.
+        let dome_t = clamp(smoothstep(0.115, 0.075, uv.y) + smoothstep(0.885, 0.925, uv.y), 0.0, 1.0);
+        albedo = mix(albedo, albedo * 0.78, dome_t);
 
-        let ring = smoothstep(0.028, 0.0, abs(fract(uv.y * 4.0) - 0.5));
-        let stringer = sin(nx * 26.0) * 0.022;
-        albedo = albedo * (1.0 - ring * 0.28) + stringer;
+        let barrel = step(0.115, uv.y) * step(uv.y, 0.885);
+        let weld = (1.0 - smoothstep(0.0, 0.020, abs(fract(uv.y * 4.0) - 0.5))) * barrel;
+        albedo *= 1.0 - weld * 0.22;
+        albedo += vec3<f32>(0.08, 0.09, 0.11) * weld * (0.5 + 0.5 * nz);
+        let stringer = sin(nx * 26.0) * 0.018;
+        albedo += stringer * barrel;
 
-        let band = step(0.84, uv.y) * step(uv.y, 0.91);
-        albedo = mix(albedo, u.accent_color.rgb, band * 0.85);
+        // Narrow cable raceway on the right flank, with edge highlights and clamp bands.
+        let race_x = nx - 0.34;
+        let race = smoothstep(0.050, 0.034, abs(race_x)) * barrel;
+        let race_sh = smoothstep(0.090, 0.064, abs(race_x - 0.06)) * barrel;
+        albedo *= 1.0 - race_sh * 0.22;
+        albedo = mix(albedo, vec3<f32>(0.50, 0.53, 0.58) * (0.75 + 0.25 * nz), race * 0.85);
+        let race_edge = smoothstep(0.010, 0.003, abs(abs(race_x) - 0.040)) * barrel;
+        albedo = mix(albedo, vec3<f32>(0.82, 0.84, 0.88), race_edge * 0.5);
+        let clamp_y = (fract(uv.y * 5.0) - 0.5) * 0.2;
+        let clamp_band = smoothstep(0.014, 0.007, abs(clamp_y))
+            * smoothstep(0.072, 0.040, abs(race_x)) * barrel;
+        albedo = mix(albedo, vec3<f32>(0.30, 0.32, 0.36), clamp_band * 0.8);
 
-        let gauge = smoothstep(0.065, 0.025, abs(uv.x - 0.5)) * step(0.10, uv.y) * step(uv.y, 0.82);
-        let fuel_ok = step(uv.y, clamp(0.10 + u.flags.z * 0.72, 0.10, 0.82));
-        albedo = mix(albedo, vec3<f32>(0.10, 0.12, 0.16), gauge * 0.88);
-        emissive += u.accent_color.rgb * max(u.flags.x * 0.45, 0.8) * gauge * fuel_ok * 0.75;
+        let band = step(0.82, uv.y) * step(uv.y, 0.885);
+        let tail_band = step(0.15, uv.y) * step(uv.y, 0.175);
+        albedo = mix(albedo, u.accent_color.rgb, clamp(band + tail_band, 0.0, 1.0) * 0.85);
+        let pinstripe = smoothstep(0.010, 0.0, abs(uv.y - 0.808)) + smoothstep(0.010, 0.0, abs(uv.y - 0.897));
+        albedo *= 1.0 - pinstripe * 0.35;
+
+        // Small round pressure port gauge below the paint band.
+        let gp = vec2<f32>((nx + 0.10) * 0.35, uv.y - 0.72);
+        let gd = length(gp);
+        albedo = mix(albedo, vec3<f32>(0.30, 0.32, 0.36), smoothstep(0.050, 0.040, gd) * 0.9);
+        let g_lens = smoothstep(0.036, 0.028, gd);
+        albedo = mix(albedo, vec3<f32>(0.08, 0.10, 0.14), g_lens * 0.95);
+        emissive += u.accent_color.rgb * max(u.flags.x * 0.45, 0.8) * g_lens * 0.55;
     } else if style == 1 {
         let top_cap = step(0.86, uv.y);
         let bot_skirt = step(uv.y, 0.12);
@@ -176,6 +199,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let stripe = step(0.13, uv.y) * step(uv.y, 0.20);
         albedo = mix(albedo, u.accent_color.rgb, stripe * 0.82);
 
+        // Crew window with frame and glass glint.
         let win_p = (uv - vec2<f32>(0.5, 0.58)) * vec2<f32>(1.0, 1.35);
         let win_d = length(win_p);
         let frame = smoothstep(0.22, 0.19, win_d);
@@ -185,6 +209,20 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         albedo = mix(albedo, vec3<f32>(0.42, 0.46, 0.52), frame);
         albedo = mix(albedo, glass_col, glass);
         emissive += u.accent_color.rgb * (0.35 + 0.7 * glint) * glass;
+
+        // Egress hatch on the left flank: raised frame with a recessed plug.
+        let hatch_p = (uv - vec2<f32>(0.24, 0.30)) * vec2<f32>(1.9, 1.0);
+        let hatch_d = length(hatch_p);
+        let hatch_frame = smoothstep(0.150, 0.128, hatch_d);
+        let hatch_plug = smoothstep(0.112, 0.098, hatch_d);
+        albedo = mix(albedo, vec3<f32>(0.40, 0.44, 0.50), hatch_frame * (1.0 - hatch_plug) * 0.9);
+        albedo = mix(albedo, albedo * 0.80, hatch_plug);
+
+        // Two RCS jet ports on the right shoulder.
+        let rcs_a = smoothstep(0.032, 0.020, length((uv - vec2<f32>(0.70, 0.70)) * vec2<f32>(2.2, 1.0)));
+        let rcs_b = smoothstep(0.032, 0.020, length((uv - vec2<f32>(0.78, 0.70)) * vec2<f32>(2.2, 1.0)));
+        let rcs = clamp(rcs_a + rcs_b, 0.0, 1.0);
+        albedo = mix(albedo, vec3<f32>(0.07, 0.08, 0.10), rcs * 0.9);
     } else if style == 2 {
         let rail = step(uv.y, 0.20) + step(0.80, uv.y);
         let foil = vec3<f32>(0.86, 0.64, 0.16) * (1.0 + micro * 3.0);
@@ -225,15 +263,36 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         albedo = mix(albedo * 0.48, albedo * 1.1, clamp(truss + truss_b + frame, 0.0, 1.0));
         let chev = step(0.5, fract(uv.x * 8.0 + uv.y * 2.0)) * step(0.36, uv.y) * step(uv.y, 0.64);
         albedo = mix(albedo, u.accent_color.rgb, chev * 0.88);
+
+        // Clampband lip at both ends with a row of separation bolts.
+        let lip = clamp(step(uv.y, 0.10) + step(0.90, uv.y), 0.0, 1.0);
+        albedo = mix(albedo, vec3<f32>(0.52, 0.55, 0.60), lip * 0.85);
+        let bdx = (fract(uv.x * 8.0) - 0.5) * 0.125;
+        let bolt_lo = smoothstep(0.026, 0.014, length(vec2<f32>(bdx, uv.y - 0.14)));
+        let bolt_hi = smoothstep(0.026, 0.014, length(vec2<f32>(bdx, uv.y - 0.86)));
+        albedo = mix(albedo, vec3<f32>(0.16, 0.17, 0.20), clamp(bolt_lo + bolt_hi, 0.0, 1.0) * 0.9);
     } else if style == 6 {
         let bolt = step(0.38, uv.y) * step(uv.y, 0.62);
         albedo = mix(albedo, u.accent_color.rgb, bolt * 0.85);
+
+        // Clamp collars at the strut ends and two columns of release bolts.
+        let collar = clamp(step(uv.y, 0.16) + step(0.84, uv.y), 0.0, 1.0);
+        albedo = mix(albedo, vec3<f32>(0.50, 0.53, 0.58), collar * 0.8);
+        let row_x = min(abs(uv.x - 0.24), abs(uv.x - 0.76));
+        let row_y = (fract(uv.y * 6.0 + 0.5) - 0.5) * 0.1667;
+        let studs = smoothstep(0.055, 0.030, row_x) * smoothstep(0.028, 0.014, abs(row_y));
+        albedo = mix(albedo, vec3<f32>(0.17, 0.18, 0.21), studs * 0.85);
     } else if style == 7 {
-        let tile = smoothstep(0.04, 0.0, abs(fract(uv.x * 6.0) - 0.5)) * 0.25;
+        // Ablator cap: radial tile seams from the stagnation pole, rim lip band, steel mount face.
         let char_col = mix(vec3<f32>(0.08, 0.07, 0.07), u.base_color.rgb, ablator_frac);
+        let radial = smoothstep(0.05, 0.01, abs(fract(nx * 4.0) - 0.5));
+        let rings = smoothstep(0.05, 0.01, abs(fract(uv.y * 9.0) - 0.5));
+        let tile = clamp(radial + rings, 0.0, 1.0) * 0.30;
         albedo = char_col * (1.0 - tile);
-        let rim_s = step(0.78, uv.y);
-        albedo = mix(albedo, u.accent_color.rgb * 0.65, rim_s * 0.5);
+        let lip_band = step(0.80, uv.y) * step(uv.y, 0.93);
+        albedo = mix(albedo, u.accent_color.rgb * 0.65, lip_band * 0.6);
+        let mount = step(0.93, uv.y);
+        albedo = mix(albedo, vec3<f32>(0.30, 0.32, 0.36), mount * 0.9);
     } else if style == 8 {
         let leading = step(0.84, uv.y);
         let spar = smoothstep(0.03, 0.0, abs(uv.x - 0.5)) * 0.22;
@@ -249,10 +308,16 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let strap = smoothstep(0.08, 0.02, abs(uv.x - 0.5)) + step(uv.y, 0.16);
         albedo = mix(albedo, u.accent_color.rgb, clamp(strap, 0.0, 1.0) * 0.80);
     } else if style == 11 {
-        let foot = step(uv.y, 0.16);
-        let piston = step(0.16, uv.y) * step(uv.y, 0.46);
-        albedo = mix(albedo, vec3<f32>(0.78, 0.82, 0.88), piston * 0.85);
-        albedo = mix(albedo, vec3<f32>(0.20, 0.22, 0.26), foot);
+        // Footpad with tread, bright hydraulic piston rod, hinge pivots at the strut head.
+        let foot = step(uv.y, 0.14);
+        let tread = 0.80 + 0.20 * step(0.5, fract(uv.x * 7.0));
+        albedo = mix(albedo, vec3<f32>(0.16, 0.17, 0.20) * tread, foot);
+        let piston = step(0.15, uv.y) * step(uv.y, 0.46);
+        let rod = smoothstep(0.60, 0.10, abs(uv.x - 0.5));
+        albedo = mix(albedo, vec3<f32>(0.58, 0.62, 0.68) + vec3<f32>(0.18) * rod, piston * 0.85);
+        let hinge_a = smoothstep(0.050, 0.028, length((uv - vec2<f32>(0.78, 0.905)) * vec2<f32>(0.7, 1.0)));
+        let hinge_b = smoothstep(0.050, 0.028, length((uv - vec2<f32>(0.22, 0.905)) * vec2<f32>(0.7, 1.0)));
+        albedo = mix(albedo, vec3<f32>(0.18, 0.19, 0.22), clamp(hinge_a + hinge_b, 0.0, 1.0) * 0.85);
     } else if style == 12 {
         let port = smoothstep(0.12, 0.05, length(uv - vec2<f32>(0.5, 0.5)));
         albedo = mix(albedo, vec3<f32>(0.10, 0.12, 0.15), port * 0.9);
